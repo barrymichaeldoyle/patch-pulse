@@ -253,6 +253,9 @@ function renderConnectedPage(teamName: string) {
   });
 }
 
+const stateCookie = '__Host-pp-slack-state';
+const cookieOptions = 'Path=/; Secure; HttpOnly; SameSite=Lax';
+
 export const slackInstall = httpAction(async (_ctx, _request) => {
   const clientId = process.env.SLACK_CLIENT_ID;
   const redirectUri = process.env.SLACK_REDIRECT_URI;
@@ -262,6 +265,8 @@ export const slackInstall = httpAction(async (_ctx, _request) => {
   }
 
   const authorizeUrl = new URL('https://slack.com/oauth/v2/authorize');
+  const state = crypto.randomUUID();
+  authorizeUrl.searchParams.set('state', state);
   authorizeUrl.searchParams.set('client_id', clientId);
   authorizeUrl.searchParams.set(
     'scope',
@@ -271,7 +276,11 @@ export const slackInstall = httpAction(async (_ctx, _request) => {
 
   return new Response(null, {
     status: 302,
-    headers: { Location: authorizeUrl.toString() },
+    headers: {
+      Location: authorizeUrl.toString(),
+      'Cache-Control': 'no-store',
+      'Set-Cookie': `${stateCookie}=${state}; ${cookieOptions}; Max-Age=600`,
+    },
   });
 });
 
@@ -297,6 +306,17 @@ export const slackOAuthPreview = httpAction(async (_ctx, request) => {
 
 export const slackOAuthCallback = httpAction(async (ctx, request) => {
   const url = new URL(request.url);
+  const state = url.searchParams.get('state');
+  const cookie = request.headers
+    .get('cookie')
+    ?.split(';')
+    .map((part) => part.trim());
+  if (!state || !cookie?.includes(`${stateCookie}=${state}`)) {
+    return new Response(
+      'Invalid or expired state. Restart Slack installation.',
+      { status: 400 },
+    );
+  }
   const code = url.searchParams.get('code');
 
   if (!code) {
@@ -312,13 +332,16 @@ export const slackOAuthCallback = httpAction(async (ctx, request) => {
   }
 
   try {
-    const tokenUrl = new URL('https://slack.com/api/oauth.v2.access');
-    tokenUrl.searchParams.set('client_id', clientId);
-    tokenUrl.searchParams.set('client_secret', clientSecret);
-    tokenUrl.searchParams.set('code', code);
-    tokenUrl.searchParams.set('redirect_uri', redirectUri);
-
-    const response = await fetch(tokenUrl.toString());
+    const response = await fetch('https://slack.com/api/oauth.v2.access', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        code,
+        redirect_uri: redirectUri,
+      }).toString(),
+    });
     const data = await response.json();
 
     if (!data.ok) {
@@ -359,7 +382,12 @@ export const slackOAuthCallback = httpAction(async (ctx, request) => {
     }
 
     return new Response(renderConnectedPage(data.team.name), {
-      headers: { 'Content-Type': 'text/html' },
+      headers: {
+        'Content-Type': 'text/html',
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+        'Set-Cookie': `${stateCookie}=; ${cookieOptions}; Max-Age=0`,
+      },
     });
   } catch (error) {
     console.error('Error during OAuth code exchange:', error);

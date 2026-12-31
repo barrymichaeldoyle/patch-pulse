@@ -28,7 +28,18 @@ export async function verifyDiscordRequest(
   const signature = request.headers.get('X-Signature-Ed25519');
   const timestamp = request.headers.get('X-Signature-Timestamp');
 
-  if (!signature || !timestamp) return null;
+  if (
+    !signature ||
+    !/^[a-f0-9]{128}$/i.test(signature) ||
+    !/^[a-f0-9]{64}$/i.test(publicKey)
+  )
+    return null;
+  if (
+    !timestamp ||
+    !/^\d+$/.test(timestamp) ||
+    Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp)) > 300
+  )
+    return null;
 
   try {
     const key = await crypto.subtle.importKey(
