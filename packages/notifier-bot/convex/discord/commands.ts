@@ -234,24 +234,7 @@ async function trackPackageForDiscord(
     latest: version,
   });
 
-  const existing = await ctx.runQuery(internal.subscriptions.exists, {
-    packageId,
-    subscriberId,
-    channelId,
-  });
-
-  if (existing) {
-    if (existing.minUpdateType !== minUpdateType) {
-      await ctx.runMutation(internal.subscriptions.updateMinUpdateType, {
-        subscriptionId: existing._id,
-        minUpdateType,
-      });
-      return { kind: 'updated', version, githubUrl };
-    }
-    return { kind: 'already', version, githubUrl };
-  }
-
-  await ctx.runMutation(internal.subscriptions.create, {
+  const result = await ctx.runMutation(internal.subscriptions.create, {
     packageId,
     subscriberId,
     lastNotifiedVersion: version,
@@ -259,6 +242,8 @@ async function trackPackageForDiscord(
     channelId,
     channelName,
   });
+  if (result.kind !== 'tracked')
+    return { kind: result.kind, version, githubUrl };
 
   return { kind: 'tracked', version, dbVersion, githubUrl, pendingUpdate };
 }

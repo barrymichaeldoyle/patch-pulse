@@ -764,3 +764,47 @@ describe('Slack multi-channel subscriptions', () => {
     expect(blocksJson).not.toContain('"confirm"');
   });
 });
+
+it('serializes competing track requests without resetting delivery history', async () => {
+  const t = convexTest(schema, modules);
+  const subscriberId = await seedWorkspace(t);
+  const packageId = await t.mutation(internal.packages.upsertVersion, {
+    name: 'react',
+    version: '1.0.0',
+  });
+  const args = {
+    subscriberId,
+    packageId,
+    lastNotifiedVersion: '1.0.0',
+    minUpdateType: 'patch' as const,
+  };
+  for (const target of [{ channelId: 'C1' }, { userId: 'U1' }, {}]) {
+    const results = await Promise.all(
+      [1, 2].map(() =>
+        t.mutation(internal.subscriptions.create, { ...args, ...target }),
+      ),
+    );
+    expect(results.map((r) => r.kind).sort()).toEqual(['already', 'tracked']);
+  }
+  const updated = await t.mutation(internal.subscriptions.create, {
+    ...args,
+    channelId: 'C1',
+    minUpdateType: 'major',
+    lastNotifiedVersion: '2.0.0',
+  });
+  expect(updated.kind).toBe('updated');
+  const list = () =>
+    t.query(internal.subscriptions.getBySubscriber, { subscriberId });
+  expect(await list()).toHaveLength(3);
+  const dm = (await list()).find((s) => s.userId === 'U1')!;
+  await t.mutation(internal.subscriptions.moveToChannel, {
+    subscriberId,
+    subscriptionId: dm._id,
+    channelId: 'C1',
+  });
+  expect(await list()).toHaveLength(2);
+  expect((await list()).find((s) => s.channelId === 'C1')).toMatchObject({
+    minUpdateType: 'major',
+    lastNotifiedVersion: '1.0.0',
+  });
+});

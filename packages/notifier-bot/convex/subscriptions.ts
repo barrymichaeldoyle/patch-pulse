@@ -1,5 +1,9 @@
-import { v } from 'convex/values';
-import { internalMutation, internalQuery } from './_generated/server';
+import { v, type ObjectType } from 'convex/values';
+import {
+  internalMutation,
+  internalQuery,
+  type QueryCtx,
+} from './_generated/server';
 
 export const getById = internalQuery({
   args: { subscriptionId: v.id('subscriptions') },
@@ -43,46 +47,49 @@ export const getByPackageAndSubscriber = internalQuery({
   },
 });
 
-/**
- * Looks up a subscription by its natural key:
- * - channelId provided → channel subscription: unique by (packageId, subscriberId, channelId)
- * - userId provided    → DM subscription: unique by (packageId, subscriberId, userId)
- * - neither            → legacy default-channel subscription
- */
-export const exists = internalQuery({
-  args: {
-    packageId: v.id('packages'),
-    subscriberId: v.id('subscribers'),
-    channelId: v.optional(v.string()),
-    userId: v.optional(v.string()),
-  },
-  handler: async (ctx, { packageId, subscriberId, channelId, userId }) => {
-    if (channelId) {
-      return (
-        (await ctx.db
-          .query('subscriptions')
-          .withIndex('by_package_subscriber_channel', (q) =>
-            q
-              .eq('packageId', packageId)
-              .eq('subscriberId', subscriberId)
-              .eq('channelId', channelId),
-          )
-          .first()) ?? null
-      );
-    }
+const destination = {
+  packageId: v.id('packages'),
+  subscriberId: v.id('subscribers'),
+  channelId: v.optional(v.string()),
+  userId: v.optional(v.string()),
+};
 
-    return (
-      (await ctx.db
-        .query('subscriptions')
-        .withIndex('by_package_subscriber_user', (q) =>
-          q
-            .eq('packageId', packageId)
-            .eq('subscriberId', subscriberId)
-            .eq('userId', userId),
-        )
-        .first()) ?? null
-    );
-  },
+// Channel identity takes precedence over the person who issued the command.
+async function findDestination(
+  ctx: QueryCtx,
+  {
+    packageId,
+    subscriberId,
+    channelId,
+    userId,
+  }: ObjectType<typeof destination>,
+) {
+  if (channelId !== undefined) {
+    return ctx.db
+      .query('subscriptions')
+      .withIndex('by_package_subscriber_channel', (q) =>
+        q
+          .eq('packageId', packageId)
+          .eq('subscriberId', subscriberId)
+          .eq('channelId', channelId),
+      )
+      .first();
+  }
+  return ctx.db
+    .query('subscriptions')
+    .withIndex('by_package_subscriber_user', (q) =>
+      q
+        .eq('packageId', packageId)
+        .eq('subscriberId', subscriberId)
+        .eq('userId', userId),
+    )
+    .filter((q) => q.eq(q.field('channelId'), undefined))
+    .first();
+}
+
+export const exists = internalQuery({
+  args: destination,
+  handler: findDestination,
 });
 
 export const create = internalMutation({
@@ -100,6 +107,18 @@ export const create = internalMutation({
   handler: async (ctx, args) => {
     if (!(await ctx.db.get(args.subscriberId))?.active)
       throw new Error('Subscriber no longer active');
+    const existing = await findDestination(ctx, args);
+    if (existing) {
+      const changed =
+        args.minUpdateType !== undefined &&
+        (existing.minUpdateType ?? 'patch') !== args.minUpdateType;
+      if (changed)
+        await ctx.db.patch(existing._id, { minUpdateType: args.minUpdateType });
+      return {
+        kind: changed ? ('updated' as const) : ('already' as const),
+        channelName: existing.channelName,
+      };
+    }
     await ctx.db.insert('subscriptions', {
       packageId: args.packageId,
       subscriberId: args.subscriberId,
@@ -108,49 +127,48 @@ export const create = internalMutation({
       minUpdateType: args.minUpdateType,
       channelId: args.channelId,
       channelName: args.channelName,
-      userId: args.userId,
+      userId: args.channelId === undefined ? args.userId : undefined,
     });
+    return { kind: 'tracked' as const };
   },
 });
 
-/**
- * Removes a subscription by its natural key (mirrors `exists`).
- * - channelId provided → remove that channel subscription
- * - userId provided    → remove that user's DM subscription
- * - neither            → remove legacy default-channel subscription
- */
 export const remove = internalMutation({
-  args: {
-    packageId: v.id('packages'),
-    subscriberId: v.id('subscribers'),
-    channelId: v.optional(v.string()),
-    userId: v.optional(v.string()),
+  args: destination,
+  handler: async (ctx, args) => {
+    const sub = await findDestination(ctx, args);
+    if (sub) await ctx.db.delete(sub._id);
   },
-  handler: async (ctx, { packageId, subscriberId, channelId, userId }) => {
-    if (channelId) {
-      const sub = await ctx.db
-        .query('subscriptions')
-        .withIndex('by_package_subscriber_channel', (q) =>
-          q
-            .eq('packageId', packageId)
-            .eq('subscriberId', subscriberId)
-            .eq('channelId', channelId),
-        )
-        .first();
-      if (sub) await ctx.db.delete(sub._id);
+});
+
+export const moveToChannel = internalMutation({
+  args: {
+    subscriberId: v.id('subscribers'),
+    subscriptionId: v.id('subscriptions'),
+    channelId: v.string(),
+    channelName: v.optional(v.string()),
+  },
+  handler: async (
+    ctx,
+    { subscriberId, subscriptionId, channelId, channelName },
+  ) => {
+    const sub = await ctx.db.get(subscriptionId);
+    if (!sub || sub.subscriberId !== subscriberId) return;
+    const existing = await findDestination(ctx, {
+      packageId: sub.packageId,
+      subscriberId,
+      channelId,
+    });
+    if (existing && existing._id !== subscriptionId) {
+      // Keep the destination's filter and delivery history.
+      await ctx.db.delete(subscriptionId);
       return;
     }
-
-    const sub = await ctx.db
-      .query('subscriptions')
-      .withIndex('by_package_subscriber_user', (q) =>
-        q
-          .eq('packageId', packageId)
-          .eq('subscriberId', subscriberId)
-          .eq('userId', userId),
-      )
-      .first();
-    if (sub) await ctx.db.delete(sub._id);
+    await ctx.db.patch(subscriptionId, {
+      channelId,
+      channelName,
+      userId: undefined,
+    });
   },
 });
 
@@ -206,6 +224,15 @@ export const fixChannelIds = internalMutation({
       .collect();
     for (const sub of subs) {
       if (sub.channelId === oldChannelId) {
+        const existing = await findDestination(ctx, {
+          packageId: sub.packageId,
+          subscriberId,
+          channelId: newChannelId,
+        });
+        if (existing && existing._id !== sub._id) {
+          await ctx.db.delete(sub._id);
+          continue;
+        }
         await ctx.db.patch(sub._id, {
           channelId: newChannelId,
           ...(newChannelName !== undefined
