@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@patch-pulse/shared": "workspace:*",
-    "convex": "1.46.0"
+    "convex": "1.48.0"
   },
   "devDependencies": {
     "@edge-runtime/vm": "5.0.0",
