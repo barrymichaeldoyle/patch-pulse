@@ -22,4 +22,10 @@ crons.interval(
   internal.polling.deliverPending,
   {},
 );
+crons.interval(
+  'report persistent notification failures',
+  { hours: 1 },
+  internal.polling.reportFailures,
+  {},
+);
 export default crons;

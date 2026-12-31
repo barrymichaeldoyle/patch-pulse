@@ -179,3 +179,11 @@ Checks:
 Subscribe the Slack Events endpoint to `app_uninstalled` and `tokens_revoked`. A bot revocation removes the credential and disables sends. For a confirmed historical uninstall, verify the workspace first and run the internal `subscribers:uninstallSlack` mutation with its `teamId`. An inactive flag alone does not prove uninstall.
 
 The daily Discord job verifies the bot identity before querying guilds. Two missing-access or unknown-guild responses at least 23 hours apart trigger cleanup. Check the configured application ID and bot token if identity verification fails. Channel permission errors do not trigger deletion.
+
+## Repeated notification failures
+
+Search Convex logs for `delivery_repeated_failure` when a delivery reaches three confirmed failures. Each hour, `delivery_backlog` reports the number still pending and the highest failure count. A truncated report means more than 50 rows. A successful retry emits `delivery_recovered`. Unsubscribed or superseded deliveries can disappear without a recovery event.
+
+From `packages/notifier-bot`, run `pnpm exec convex run --prod polling:failingDeliveries '{}'` for the 50 most frequently failing deliveries. Use the returned internal ID to inspect a row in the Convex dashboard. Times are in Unix milliseconds. The due time can represent an active worker lease. Check bot installation, channel access and provider availability. Retries continue automatically.
+
+The monitor counts failed sends and destination lookups. Expired leases alone do not increment the count. Counting begins at deployment for existing rows. These events stay in Convex logs unless a log integration forwards them.

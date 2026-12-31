@@ -75,8 +75,13 @@ export default defineSchema({
     slackLine: v.string(),
     discordLine: v.string(),
     attempts: v.number(),
+    // Older rows only counted leases. Count confirmed failures separately.
+    failures: v.optional(v.number()),
+    lastFailedAt: v.optional(v.number()),
+    lastFailedAttempt: v.optional(v.number()),
     dueAt: v.number(),
   })
+    .index('by_failures', ['failures'])
     .index('by_dueAt', ['dueAt'])
     .index('by_subscriber', ['subscriberId']),
 

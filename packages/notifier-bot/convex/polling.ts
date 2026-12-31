@@ -11,11 +11,12 @@ import { v, type ObjectType } from 'convex/values';
 import {
   internalAction,
   internalMutation,
+  internalQuery,
   type MutationCtx,
   type ActionCtx,
 } from './_generated/server';
 import { internal } from './_generated/api';
-import type { Doc, Id } from './_generated/dataModel';
+import type { Doc } from './_generated/dataModel';
 import { fetchGitHubRepoUrl } from './slack/links';
 import { formatUpdateLine } from './slack/format';
 import { formatUpdateLine as formatDiscordUpdateLine } from './discord/format';
@@ -275,6 +276,47 @@ export const claim = internalMutation({
   },
 });
 
+const FAILURE_THRESHOLD = 3;
+const REPORT_LIMIT = 50;
+
+export const failingDeliveries = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const rows = await ctx.db
+      .query('deliveries')
+      .withIndex('by_failures', (q) => q.gte('failures', FAILURE_THRESHOLD))
+      .order('desc')
+      .take(REPORT_LIMIT + 1);
+    return {
+      truncated: rows.length > REPORT_LIMIT,
+      items: rows
+        .slice(0, REPORT_LIMIT)
+        .map(({ _id, failures, lastFailedAt, dueAt }) => ({
+          id: _id,
+          failures,
+          lastFailedAt,
+          dueAt,
+        })),
+    };
+  },
+});
+
+export const reportFailures = internalAction({
+  args: {},
+  handler: async (ctx): Promise<void> => {
+    const { items, truncated } = await ctx.runQuery(
+      internal.polling.failingDeliveries,
+      {},
+    );
+    if (items.length)
+      console.error('delivery_backlog', {
+        count: items.length,
+        truncated,
+        highestFailures: items[0].failures,
+      });
+  },
+});
+
 export const settle = internalMutation({
   args: {
     items: v.array(v.object({ id: v.id('deliveries'), attempt: v.number() })),
@@ -284,11 +326,29 @@ export const settle = internalMutation({
     for (const { id, attempt } of items) {
       const row = await ctx.db.get(id);
       if (!row || row.attempts !== attempt) continue;
+      if (row.lastFailedAttempt === attempt) continue;
       if (!sent) {
+        const failures = (row.failures ?? 0) + 1;
+        const now = Date.now();
         const delay = Math.min(2 ** (attempt - 1), 360);
-        await ctx.db.patch(id, { dueAt: Date.now() + delay * MINUTE });
+        await ctx.db.patch(id, {
+          dueAt: now + delay * MINUTE,
+          failures,
+          lastFailedAt: now,
+          lastFailedAttempt: attempt,
+        });
+        if (failures === FAILURE_THRESHOLD)
+          console.error('delivery_repeated_failure', {
+            deliveryId: id,
+            failures,
+          });
         continue;
       }
+      if ((row.failures ?? 0) >= FAILURE_THRESHOLD)
+        console.info('delivery_recovered', {
+          deliveryId: id,
+          failures: row.failures,
+        });
       const sub = await ctx.db.get(row.subscriptionId);
       if (
         sub &&
@@ -370,11 +430,11 @@ async function drain(ctx: ActionCtx): Promise<void> {
     try {
       await sendGroup(ctx, group);
     } catch (error) {
-      console.error(
-        'Notification delivery failed; retrying',
-        group.length,
-        error,
-      );
+      console.warn('delivery_retry', {
+        platform: group[0].discord ? 'discord' : 'slack',
+        count: group.length,
+        errorType: error instanceof Error ? error.name : 'unknown',
+      });
       await settleBatch(ctx, group, false);
     }
   }
