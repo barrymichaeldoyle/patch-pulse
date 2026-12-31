@@ -13,6 +13,7 @@ import {
   type ReleaseAgeSettings,
 } from './services/releaseAge';
 import {
+  canUpdateSource,
   detectPackageManager,
   getPackageManagerInfo,
   updateDependencies,
@@ -407,17 +408,23 @@ export async function runCli({
           ? getPackageManagerInfo(config.packageManager)
           : detectPackageManager(cwd);
 
-        const updateType = await displayUpdatePrompt(allDependencies, config);
+        const outdatedDeps = allDependencies.filter((dep) => {
+          if (!dep.isOutdated || dep.isSkipped || !dep.source) return false;
+          if (canUpdateSource(dep.source)) return true;
+          console.log(
+            ansi.yellow(
+              `Skipping automatic update for ${dep.packageName} (${dep.source.resolvedVersion}). Review this range manually.`,
+            ),
+          );
+          return false;
+        });
+        const updateType = await displayUpdatePrompt(outdatedDeps, config);
 
         if (updateType === 'interrupt') {
           return 130;
         }
 
         if (updateType) {
-          const outdatedDeps = allDependencies.filter(
-            (d) => d.isOutdated && !d.isSkipped,
-          );
-
           let depsToUpdate: UpdateableDependency[] = [];
 
           if (updateType === 'patch') {
