@@ -8,7 +8,8 @@
  *  3. HMAC-SHA256 sign with the signing secret
  *  4. Compare "v0=<hex>" against X-Slack-Signature using timing-safe comparison
  *
- * If SLACK_SIGNING_SECRET is not set the check is skipped (local dev convenience).
+ * If SLACK_SIGNING_SECRET is not set every request is rejected, so a
+ * misconfigured deployment never trusts unsigned requests.
  */
 export async function verifySlackRequest(
   request: Request,
@@ -18,10 +19,8 @@ export async function verifySlackRequest(
   const body = await request.text();
 
   if (!signingSecret) {
-    console.warn(
-      'SLACK_SIGNING_SECRET not set — skipping request verification',
-    );
-    return body;
+    console.error('SLACK_SIGNING_SECRET not set');
+    return null;
   }
 
   const timestamp = request.headers.get('X-Slack-Request-Timestamp');

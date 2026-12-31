@@ -19,7 +19,6 @@ async function seedWorkspace(t: ReturnType<typeof convexTest>) {
 describe('Slack events handler', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    // No SLACK_SIGNING_SECRET set in tests — verification is skipped
   });
 
   afterEach(() => {
