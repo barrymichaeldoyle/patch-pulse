@@ -135,3 +135,5 @@ Tracked packages create:
 - Run `/npmtrack package:react channel:#releases`
 - Run `/npmlist`
 - Verify the bot replies ephemerally and notifications arrive in the chosen channel
+
+Slack installation must start at `/slack/install` on the same HTTPS host as `SLACK_REDIRECT_URI`. The callback checks a ten-minute, browser-specific state cookie. Discord requests must be signed within five minutes of server time.
