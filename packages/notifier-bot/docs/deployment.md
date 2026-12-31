@@ -37,7 +37,7 @@ These are read in:
 - [`convex/discord/oauth.ts`](../convex/discord/oauth.ts)
 - [`convex/discord/commands.ts`](../convex/discord/commands.ts)
 
-If Slack env vars are missing, the Slack OAuth callback returns `500 Server misconfiguration`.
+If Slack env vars are missing, the Slack OAuth callback returns `500 Server misconfiguration`. If `SLACK_SIGNING_SECRET` is missing, every Slack command, interaction, and event is rejected with `401 Unauthorized`, including in local development.
 
 If Discord env vars are missing, the Discord install flow, interaction verification, or command registration will fail.
 
