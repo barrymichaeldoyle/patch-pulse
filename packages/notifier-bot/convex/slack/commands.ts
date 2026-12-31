@@ -120,40 +120,7 @@ async function trackPackage(
     current: dbVersion,
     latest: version,
   });
-  const existing = await ctx.runQuery(internal.subscriptions.exists, {
-    packageId,
-    subscriberId,
-    channelId,
-    userId: channelId ? undefined : userId,
-  });
-
-  if (existing) {
-    if (existing.minUpdateType !== minUpdateType) {
-      await ctx.runMutation(internal.subscriptions.updateMinUpdateType, {
-        subscriptionId: existing._id,
-        minUpdateType,
-      });
-      return {
-        kind: 'updated',
-        packageName,
-        version,
-        versionText: await resolveSlackVersionText(version, githubRepoUrl),
-        filterLabel: formatMinUpdateType(minUpdateType),
-        channelName: existing.channelName,
-      };
-    }
-
-    return {
-      kind: 'already',
-      packageName,
-      version,
-      versionText: await resolveSlackVersionText(version, githubRepoUrl),
-      filterLabel: formatMinUpdateType(existing.minUpdateType as MinUpdateType),
-      channelName: existing.channelName,
-    };
-  }
-
-  await ctx.runMutation(internal.subscriptions.create, {
+  const result = await ctx.runMutation(internal.subscriptions.create, {
     packageId,
     subscriberId,
     lastNotifiedVersion: version,
@@ -162,6 +129,15 @@ async function trackPackage(
     channelName,
     userId: channelId ? undefined : userId,
   });
+  if (result.kind !== 'tracked')
+    return {
+      kind: result.kind,
+      packageName,
+      version,
+      versionText: await resolveSlackVersionText(version, githubRepoUrl),
+      filterLabel: formatMinUpdateType(minUpdateType),
+      channelName: result.channelName,
+    };
 
   const displayVersion = pendingUpdate ? dbVersion : version;
 
@@ -1161,29 +1137,14 @@ export const processMoveAction = internalAction({
     });
     if (!details) return;
 
-    const sub = await ctx.runQuery(internal.subscriptions.getById, {
-      subscriptionId,
-    });
-    if (!sub) return;
-
     const newChannelName = await conversationsInfo(
       details.accessToken,
       newChannelId,
     );
 
-    // Remove old subscription and create a new one for the new channel
-    await ctx.runMutation(internal.subscriptions.remove, {
-      packageId: sub.packageId,
-      subscriberId: sub.subscriberId,
-      channelId: sub.channelId,
-      userId: sub.userId,
-    });
-
-    await ctx.runMutation(internal.subscriptions.create, {
-      packageId: sub.packageId,
-      subscriberId: sub.subscriberId,
-      lastNotifiedVersion: sub.lastNotifiedVersion,
-      minUpdateType: sub.minUpdateType,
+    await ctx.runMutation(internal.subscriptions.moveToChannel, {
+      subscriberId: subscriber._id,
+      subscriptionId,
       channelId: newChannelId,
       channelName: newChannelName,
     });
