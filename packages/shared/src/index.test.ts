@@ -857,3 +857,67 @@ describe('fetchNpmLatestVersionManifest', () => {
     });
   });
 });
+
+describe('registry resilience', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  it('retries transient failures once with the original ETag', async () => {
+    const mock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }));
+    vi.stubGlobal('fetch', mock);
+    const result = fetchNpmPackageManifestConditional('foo', { etag: 'abc' });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(await result).toEqual({ status: 'not-modified', etag: 'abc' });
+    expect(mock.mock.calls[1][1].headers['If-None-Match']).toBe('abc');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('bounds both stalled attempts including response reads', async () => {
+    const mock = vi.fn((_url, { signal }) => ({
+      status: 200,
+      ok: true,
+      headers: new Headers(),
+      json: () =>
+        new Promise((_, reject) =>
+          signal.addEventListener('abort', () => reject(new Error('timeout'))),
+        ),
+    }));
+    vi.stubGlobal('fetch', mock);
+    const result = expect(fetchNpmLatestVersionManifest('foo')).rejects.toThrow(
+      'timeout',
+    );
+    await vi.advanceTimersByTimeAsync(20250);
+    await result;
+    expect(mock).toHaveBeenCalledTimes(2);
+  });
+  it('does not retry before a long Retry-After', async () => {
+    const mock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response(null, { status: 429, headers: { 'Retry-After': '60' } }),
+      );
+    vi.stubGlobal('fetch', mock);
+    await expect(fetchNpmPackageManifest('foo')).rejects.toMatchObject({
+      status: 429,
+    });
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+  it('recovers from a network error', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockRejectedValueOnce(new TypeError('offline'))
+        .mockResolvedValueOnce(Response.json({ name: 'foo' })),
+    );
+    const result = fetchNpmPackageManifest('foo');
+    await vi.advanceTimersByTimeAsync(250);
+    expect(await result).toEqual({ name: 'foo' });
+  });
+});

@@ -494,6 +494,48 @@ export type NpmPackageManifestFetchResult =
   | { status: 'not-modified'; etag: string }
   | { status: 'modified'; manifest: NpmPackageManifest; etag?: string };
 
+// Keep the timeout active through body consumption. A registry can send
+// headers promptly and then stall while streaming a large package document.
+async function readRegistry<T>(
+  url: string,
+  headers: Record<string, string>,
+  parse: (response: Response) => Promise<T>,
+): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    let delay = 250;
+    let response: Response | undefined;
+    try {
+      response = await fetch(url, { headers, signal: controller.signal });
+      const transient = [408, 429, 500, 502, 503, 504].includes(
+        response.status,
+      );
+      const retryAfter = response.headers.get('retry-after');
+      if (retryAfter) {
+        const ms = /^\d+$/.test(retryAfter)
+          ? Number(retryAfter) * 1000
+          : Date.parse(retryAfter) - Date.now();
+        if (Number.isFinite(ms)) delay = Math.max(delay, ms);
+      }
+      // Do not retry earlier than requested or block a scan on a long cooldown.
+      if (attempt || !transient || delay > 2000) return await parse(response);
+      await response.body?.cancel();
+    } catch (error) {
+      if (
+        attempt ||
+        (response &&
+          !controller.signal.aborted &&
+          !(error instanceof TypeError))
+      )
+        throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+}
+
 /**
  * Fetches a package manifest using a conditional request when a previous ETag
  * is known. A `304 Not Modified` response is returned as `not-modified` without
@@ -510,29 +552,31 @@ export async function fetchNpmPackageManifestConditional(
     etag,
     fullMetadata = false,
   } = options;
-  const response = await fetch(createRegistryUrl(packageName, registryUrl), {
-    headers: {
+  return readRegistry<NpmPackageManifestFetchResult>(
+    createRegistryUrl(packageName, registryUrl),
+    {
       Accept: fullMetadata ? FULL_MANIFEST_ACCEPT : ABBREVIATED_MANIFEST_ACCEPT,
       ...(userAgent ? { 'User-Agent': userAgent } : {}),
       ...(etag ? { 'If-None-Match': etag } : {}),
     },
-  });
+    async (response) => {
+      if (response.status === 304 && etag) {
+        return { status: 'not-modified', etag };
+      }
 
-  if (response.status === 304 && etag) {
-    return { status: 'not-modified', etag };
-  }
+      if (!response.ok) {
+        const error = Object.assign(
+          new Error(`HTTP ${response.status}: ${response.statusText}`),
+          { status: response.status },
+        );
+        throw error;
+      }
 
-  if (!response.ok) {
-    const error = Object.assign(
-      new Error(`HTTP ${response.status}: ${response.statusText}`),
-      { status: response.status },
-    );
-    throw error;
-  }
-
-  const manifest = (await response.json()) as NpmPackageManifest;
-  const responseEtag = response.headers.get('etag') ?? undefined;
-  return { status: 'modified', manifest, etag: responseEtag };
+      const manifest = (await response.json()) as NpmPackageManifest;
+      const responseEtag = response.headers.get('etag') ?? undefined;
+      return { status: 'modified', manifest, etag: responseEtag };
+    },
+  );
 }
 
 export async function fetchNpmPackageManifest(
@@ -557,24 +601,23 @@ export async function fetchNpmLatestVersionManifest(
   options: Pick<FetchNpmPackageOptions, 'registryUrl' | 'userAgent'> = {},
 ): Promise<NpmVersionManifest> {
   const { registryUrl, userAgent } = options;
-  const response = await fetch(
+  return readRegistry(
     `${createRegistryUrl(packageName, registryUrl)}/latest`,
     {
-      headers: {
-        Accept: FULL_MANIFEST_ACCEPT,
-        ...(userAgent ? { 'User-Agent': userAgent } : {}),
-      },
+      Accept: FULL_MANIFEST_ACCEPT,
+      ...(userAgent ? { 'User-Agent': userAgent } : {}),
+    },
+    async (response) => {
+      if (!response.ok) {
+        throw Object.assign(
+          new Error(`HTTP ${response.status}: ${response.statusText}`),
+          { status: response.status },
+        );
+      }
+
+      return (await response.json()) as NpmVersionManifest;
     },
   );
-
-  if (!response.ok) {
-    throw Object.assign(
-      new Error(`HTTP ${response.status}: ${response.statusText}`),
-      { status: response.status },
-    );
-  }
-
-  return (await response.json()) as NpmVersionManifest;
 }
 
 export async function fetchNpmLatestVersion(
