@@ -654,6 +654,7 @@ export async function chatPostMessage(
   channel: string,
   text: string,
   threadTs?: string,
+  allowJoin = true,
 ): Promise<{ ts: string }> {
   const response = await fetch('https://slack.com/api/chat.postMessage', {
     method: 'POST',
@@ -670,9 +671,9 @@ export async function chatPostMessage(
   const data = await response.json();
 
   if (!data.ok) {
-    if (data.error === 'not_in_channel') {
+    if (allowJoin && data.error === 'not_in_channel') {
       await conversationsJoin(token, channel);
-      return chatPostMessage(token, channel, text, threadTs);
+      return chatPostMessage(token, channel, text, threadTs, false);
     }
     throw new Error(`Slack error: ${data.error}`);
   }

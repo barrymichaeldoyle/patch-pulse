@@ -226,6 +226,7 @@ async function cleanRows(ctx: MutationCtx, subscriberId: Id<'subscribers'>) {
   for (const table of [
     'slackSubscriberDetails',
     'discordSubscriberDetails',
+    'deliveries',
     'subscriptions',
   ] as const) {
     const rows = await ctx.db
