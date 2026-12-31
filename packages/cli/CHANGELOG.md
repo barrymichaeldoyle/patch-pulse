@@ -1,5 +1,12 @@
 # patch-pulse
 
+## 4.2.2
+
+### Patch Changes
+
+- 281a5f4: Time out stalled npm requests and retry transient registry failures once.
+- f18633c: Skip automatic updates for complex dependency ranges in package.json and pnpm catalogs so updates preserve version caps.
+
 ## 4.2.1
 
 ### Patch Changes
