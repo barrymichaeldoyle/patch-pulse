@@ -4,6 +4,7 @@ import {
   checkNpmDependencyStatuses,
   createDependencyCheckResult,
   fetchNpmLatestVersionCached,
+  fetchNpmLatestVersionManifest,
   fetchNpmPackageManifest,
   fetchNpmPackageManifestConditional,
   getAllDependencyNames,
@@ -820,5 +821,39 @@ describe('checkNpmDependencyStatuses', () => {
 
     expect(results).toHaveLength(1);
     expect(results[0].status).toBe('not-found');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// fetchNpmLatestVersionManifest
+// ---------------------------------------------------------------------------
+
+describe('fetchNpmLatestVersionManifest', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('requests the latest version document for a scoped package', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ repository: 'github:owner/repo' })),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const manifest = await fetchNpmLatestVersionManifest('@scope/pkg');
+
+    expect(manifest.repository).toBe('github:owner/repo');
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://registry.npmjs.org/%40scope%2Fpkg/latest',
+      expect.anything(),
+    );
+  });
+
+  it('throws with the HTTP status on failure', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 404 })),
+    );
+    await expect(fetchNpmLatestVersionManifest('nope')).rejects.toMatchObject({
+      status: 404,
+    });
   });
 });

@@ -37,18 +37,22 @@ function createFetchMock(
           : input.url;
 
     if (url.startsWith('https://registry.npmjs.org/')) {
-      const packageName = decodeURIComponent(
-        url.replace('https://registry.npmjs.org/', ''),
-      );
+      const [encodedName, versionTag] = url
+        .replace('https://registry.npmjs.org/', '')
+        .split('/');
+      const packageName = decodeURIComponent(encodedName);
       const version = options?.npmVersions?.[packageName] ?? '19.0.0';
       if (options?.npmVersions && !(packageName in options.npmVersions)) {
         return jsonResponse({ error: 'not_found' }, 404);
       }
 
       const repository = options?.npmRepositories?.[packageName];
+      if (versionTag) {
+        return jsonResponse({ version, ...(repository ? { repository } : {}) });
+      }
+      // Like the real registry, abbreviated manifests omit `repository`.
       return jsonResponse({
         'dist-tags': { latest: version },
-        ...(repository ? { repository } : {}),
         versions: { [version]: {} },
       });
     }

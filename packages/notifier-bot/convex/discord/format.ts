@@ -3,7 +3,6 @@ import {
   type UpdateType,
   type NpmPackageManifest,
 } from '@patch-pulse/shared';
-import { extractGitHubRepoUrl } from '../slack/links';
 
 function buildNpmUrl(packageName: string): string {
   return `https://www.npmjs.com/package/${encodeURIComponent(packageName)}`;
@@ -43,7 +42,7 @@ function getIntermediateVersions(
       return newerThanFrom && notNewerThanTo;
     })
     .sort((a, b) => (isVersionOutdated({ current: a, latest: b }) ? -1 : 1))
-    .slice(0, 10);
+    .slice(-10);
 }
 
 export function formatUpdateLine(
@@ -52,9 +51,8 @@ export function formatUpdateLine(
   toVersion: string,
   updateType: UpdateType,
   manifest: NpmPackageManifest,
+  githubUrl: string | undefined,
 ): string {
-  const githubUrl = extractGitHubRepoUrl(manifest);
-
   const releaseLinks = githubUrl
     ? getIntermediateVersions(manifest, fromVersion, toVersion).map(
         (v) => `[\`v${v}\`](<${githubUrl}/releases/tag/v${v}>)`,

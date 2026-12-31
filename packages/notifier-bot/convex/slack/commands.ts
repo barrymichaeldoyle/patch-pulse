@@ -8,7 +8,7 @@ import { ActionCtx, httpAction, internalAction } from '../_generated/server';
 import { internal } from '../_generated/api';
 import { Id } from '../_generated/dataModel';
 import {
-  extractGitHubRepoUrl,
+  fetchGitHubRepoUrl,
   formatSlackPackageLink,
   formatSlackVersionText,
   resolveSlackVersionText,
@@ -104,7 +104,7 @@ async function trackPackage(
     return { kind: 'not_found', packageName };
   }
 
-  const githubRepoUrl = manifest ? extractGitHubRepoUrl(manifest) : undefined;
+  const githubRepoUrl = await fetchGitHubRepoUrl(packageName);
 
   const { packageId, dbVersion } = await ctx.runMutation(
     internal.packages.ensureExists,
@@ -137,11 +137,7 @@ async function trackPackage(
         kind: 'updated',
         packageName,
         version,
-        versionText: await resolveSlackVersionText(
-          version,
-          manifest,
-          githubRepoUrl,
-        ),
+        versionText: await resolveSlackVersionText(version, githubRepoUrl),
         filterLabel: formatMinUpdateType(minUpdateType),
         channelName: existing.channelName,
       };
@@ -151,11 +147,7 @@ async function trackPackage(
       kind: 'already',
       packageName,
       version,
-      versionText: await resolveSlackVersionText(
-        version,
-        manifest,
-        githubRepoUrl,
-      ),
+      versionText: await resolveSlackVersionText(version, githubRepoUrl),
       filterLabel: formatMinUpdateType(existing.minUpdateType as MinUpdateType),
       channelName: existing.channelName,
     };
@@ -179,14 +171,9 @@ async function trackPackage(
     packageName,
     version,
     displayVersion,
-    versionText: await resolveSlackVersionText(
-      version,
-      manifest,
-      githubRepoUrl,
-    ),
+    versionText: await resolveSlackVersionText(version, githubRepoUrl),
     displayVersionText: await resolveSlackVersionText(
       displayVersion,
-      manifest,
       githubRepoUrl,
     ),
     filterLabel: formatMinUpdateType(minUpdateType),
@@ -1046,7 +1033,7 @@ export const processList = internalAction({
         );
         const line =
           `    • ${formatSlackPackageLink(pkg.name)} — ` +
-          `${formatSlackVersionText(pkg.name, pkg.currentVersion, null, pkg.githubRepoUrl)}` +
+          `${formatSlackVersionText(pkg.currentVersion, pkg.githubRepoUrl)}` +
           `${filterLabel ? ` ${filterLabel}` : ''}`;
         const existing = groups.get(channel.key);
         if (existing) {

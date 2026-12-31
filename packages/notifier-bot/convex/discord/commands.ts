@@ -7,7 +7,7 @@ import {
 import { ActionCtx, httpAction, internalAction } from '../_generated/server';
 import { internal } from '../_generated/api';
 import { Id } from '../_generated/dataModel';
-import { extractGitHubRepoUrl } from '../slack/links';
+import { fetchGitHubRepoUrl } from '../slack/links';
 import { verifyDiscordRequest } from './verify';
 import {
   editInteractionReply,
@@ -222,7 +222,7 @@ async function trackPackageForDiscord(
 
   if (!version) return { kind: 'not_found' };
 
-  const githubUrl = manifest ? extractGitHubRepoUrl(manifest) : undefined;
+  const githubUrl = await fetchGitHubRepoUrl(packageName);
 
   const { packageId, dbVersion } = await ctx.runMutation(
     internal.packages.ensureExists,

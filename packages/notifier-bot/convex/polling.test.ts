@@ -16,7 +16,10 @@ async function seedWorkspace(t: ReturnType<typeof convexTest>) {
   });
 }
 
-function makeNpmFetch(versions: Record<string, string>) {
+function makeNpmFetch(
+  versions: Record<string, string>,
+  { repositoryLookupFails = false } = {},
+) {
   // versions: { [packageName]: latestVersion }
   return vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url =
@@ -27,8 +30,19 @@ function makeNpmFetch(versions: Record<string, string>) {
           : input.url;
 
     if (url.startsWith('https://registry.npmjs.org/')) {
-      const pkg = url.replace('https://registry.npmjs.org/', '').split('/')[0];
+      const [pkg, versionTag] = url
+        .replace('https://registry.npmjs.org/', '')
+        .split('/');
       const latest = versions[decodeURIComponent(pkg)] ?? '1.0.0';
+      if (versionTag && repositoryLookupFails) {
+        return new Response(null, { status: 503 });
+      }
+      if (versionTag) {
+        return new Response(
+          JSON.stringify({ version: latest, repository: `github:test/${pkg}` }),
+          { headers: { 'Content-Type': 'application/json' } },
+        );
+      }
       const etag = `"etag-${pkg}-${latest}"`;
       const ifNoneMatch = new Headers(init?.headers).get('If-None-Match');
       if (ifNoneMatch === etag) {
@@ -37,7 +51,6 @@ function makeNpmFetch(versions: Record<string, string>) {
       return new Response(
         JSON.stringify({
           'dist-tags': { latest },
-          repository: `github:test/${pkg}`,
           versions: { '1.0.0': {}, [latest]: {} },
         }),
         { headers: { 'Content-Type': 'application/json', ETag: etag } },
@@ -357,5 +370,53 @@ describe('polling', () => {
       ctx.db.query('pendingReleaseChecks').collect(),
     );
     expect(pendingChecks).toEqual([]);
+  });
+
+  it('includes GitHub release links in the notification', async () => {
+    const fetchMock = makeNpmFetch({ react: '19.0.0' });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const t = convexTest(schema, modules);
+    const subscriberId = await seedWorkspace(t);
+    const packageId = await t.mutation(internal.packages.upsertVersion, {
+      name: 'react',
+      version: '18.2.0',
+    });
+    await t.mutation(internal.subscriptions.create, {
+      packageId,
+      subscriberId,
+      lastNotifiedVersion: '18.2.0',
+      userId: 'U_ALICE',
+    });
+
+    await t.action(internal.polling.checkForUpdates, {});
+
+    const post = fetchMock.mock.calls.find(
+      ([input]) => String(input) === 'https://slack.com/api/chat.postMessage',
+    );
+    expect(String(post?.[1]?.body)).toContain(
+      'https://github.com/test/react/releases/tag/v19.0.0',
+    );
+  });
+
+  it('keeps the stored GitHub URL when the repository lookup fails', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal(
+      'fetch',
+      makeNpmFetch({ react: '19.0.0' }, { repositoryLookupFails: true }),
+    );
+
+    const t = convexTest(schema, modules);
+    await t.mutation(internal.packages.upsertVersion, {
+      name: 'react',
+      version: '18.2.0',
+      githubRepoUrl: 'https://github.com/facebook/react',
+    });
+
+    await t.action(internal.polling.checkForUpdates, {});
+
+    const pkg = await t.query(internal.packages.getByName, { name: 'react' });
+    expect(pkg?.currentVersion).toBe('19.0.0');
+    expect(pkg?.githubRepoUrl).toBe('https://github.com/facebook/react');
   });
 });
