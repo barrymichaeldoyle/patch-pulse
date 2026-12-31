@@ -3,11 +3,7 @@ import {
   type UpdateType,
   type NpmPackageManifest,
 } from '@patch-pulse/shared';
-import {
-  extractGitHubRepoUrl,
-  formatSlackPackageLink,
-  formatSlackVersionText,
-} from './links';
+import { formatSlackPackageLink, formatSlackVersionText } from './links';
 
 export function getIntermediateVersions(
   manifest: NpmPackageManifest,
@@ -28,7 +24,7 @@ export function getIntermediateVersions(
       return newerThanFrom && notNewerThanTo;
     })
     .sort((a, b) => (isVersionOutdated({ current: a, latest: b }) ? -1 : 1))
-    .slice(0, 10);
+    .slice(-10);
 }
 
 export function formatUpdateLine(
@@ -37,9 +33,8 @@ export function formatUpdateLine(
   toVersion: string,
   updateType: UpdateType,
   manifest: NpmPackageManifest,
+  githubUrl: string | undefined,
 ): string {
-  const githubUrl = extractGitHubRepoUrl(manifest);
-
   const releaseLinks = githubUrl
     ? getIntermediateVersions(manifest, fromVersion, toVersion).map(
         (v) => `<${githubUrl}/releases/tag/v${v}|v${v}>`,
@@ -51,6 +46,6 @@ export function formatUpdateLine(
 
   return (
     `• ${formatSlackPackageLink(name)} ${fromVersion} → ` +
-    `${formatSlackVersionText(name, toVersion, null, githubUrl)} [${updateType}]${suffix}`
+    `${formatSlackVersionText(toVersion, githubUrl)} [${updateType}]${suffix}`
   );
 }

@@ -49,7 +49,8 @@ export const upsertVersion = internalMutation({
       await ctx.db.patch(existing._id, {
         currentVersion: version,
         lastChecked: timestamp,
-        githubRepoUrl,
+        // Patching a field to `undefined` deletes it, so only write known URLs.
+        ...(githubRepoUrl !== undefined ? { githubRepoUrl } : {}),
         ...(etag !== undefined ? { etag } : {}),
       });
       return existing._id;

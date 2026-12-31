@@ -136,8 +136,9 @@ The poller:
 
 GitHub metadata is handled during polling:
 
-- polling fetches npm metadata anyway
+- the abbreviated npm metadata used for polling has no `repository`, so when a package has a new version polling also fetches its latest version manifest
 - if a GitHub repo URL can be derived from `repository`, it is normalized and stored on `packages.githubRepoUrl`
+- a failed lookup keeps the previously stored URL
 - the outgoing Slack message includes the best release links available at send time
 - notifications are not edited or supplemented after they are posted
 

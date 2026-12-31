@@ -1,4 +1,4 @@
-import { type NpmPackageManifest } from '@patch-pulse/shared';
+import { fetchNpmLatestVersionManifest } from '@patch-pulse/shared';
 
 type GitHubRelease = {
   html_url?: string;
@@ -8,27 +8,49 @@ export function buildNpmPackageUrl(packageName: string): string {
   return `https://www.npmjs.com/package/${packageName}`;
 }
 
-export function extractGitHubRepoUrl(
-  manifest: NpmPackageManifest,
+/**
+ * Turns the `repository` field of an npm manifest into a canonical
+ * `https://github.com/<owner>/<repo>` URL. The field is publisher-controlled,
+ * so anything that does not resolve to github.com itself is discarded.
+ */
+export function normalizeGitHubRepoUrl(
+  repository: unknown,
 ): string | undefined {
-  const repo = manifest.repository;
-  let raw: string | undefined;
+  const raw =
+    repository && typeof repository === 'object' && 'url' in repository
+      ? repository.url
+      : repository;
+  if (typeof raw !== 'string') return undefined;
 
-  if (typeof repo === 'string') {
-    raw = repo;
-  } else if (repo && typeof repo === 'object' && 'url' in repo) {
-    raw = (repo as { url: string }).url;
-  }
-
-  if (!raw) return undefined;
-
-  const normalized = raw
+  const url = raw
+    .trim()
     .replace(/^git\+/, '')
-    .replace(/^git:\/\//, 'https://')
-    .replace(/\.git$/, '')
-    .replace(/^github:/, 'https://github.com/');
+    .replace(/^github:/, 'https://github.com/')
+    .replace(/^(?:ssh:\/\/)?git@github\.com[:/]/, 'https://github.com/')
+    .replace(/^(?:git|ssh|http):\/\//, 'https://')
+    // npm shorthand: "owner/repo" means GitHub
+    .replace(/^([\w-]+\/[\w.-]+)$/, 'https://github.com/$1');
 
-  return normalized.includes('github.com') ? normalized : undefined;
+  const ref = parseGitHubRepoRef(url);
+  return ref ? `https://github.com/${ref.owner}/${ref.repo}` : undefined;
+}
+
+/**
+ * Looks up the GitHub repository of a package's latest version. Links are a
+ * nicety, so a failed lookup yields `undefined` instead of throwing.
+ */
+export async function fetchGitHubRepoUrl(
+  packageName: string,
+): Promise<string | undefined> {
+  try {
+    const manifest = await fetchNpmLatestVersionManifest(packageName, {
+      userAgent: 'patch-pulse-notifier-bot',
+    });
+    return normalizeGitHubRepoUrl(manifest.repository);
+  } catch (error) {
+    console.warn(`could not look up repository for ${packageName}:`, error);
+    return undefined;
+  }
 }
 
 function parseGitHubRepoRef(
@@ -36,10 +58,14 @@ function parseGitHubRepoRef(
 ): { owner: string; repo: string } | null {
   try {
     const url = new URL(repoUrl);
-    if (url.hostname !== 'github.com') return null;
+    if (url.hostname !== 'github.com' && url.hostname !== 'www.github.com') {
+      return null;
+    }
 
-    const [owner, repo] = url.pathname.split('/').filter(Boolean);
+    const [owner, rawRepo] = url.pathname.split('/').filter(Boolean);
+    const repo = rawRepo?.replace(/\.git$/, '');
     if (!owner || !repo) return null;
+    if (!/^[\w-]+$/.test(owner) || !/^[\w.-]+$/.test(repo)) return null;
 
     return { owner, repo };
   } catch {
@@ -94,28 +120,20 @@ export function formatSlackPackageLink(packageName: string): string {
 }
 
 export function formatSlackVersionText(
-  packageName: string,
   version: string,
-  manifest: NpmPackageManifest | null | undefined,
-  githubRepoUrl?: string,
+  githubRepoUrl: string | undefined,
 ): string {
-  const githubUrl =
-    githubRepoUrl ?? (manifest ? extractGitHubRepoUrl(manifest) : undefined);
-  return githubUrl ? `<${githubUrl}/releases|${version}>` : version;
+  return githubRepoUrl ? `<${githubRepoUrl}/releases|${version}>` : version;
 }
 
 export async function resolveSlackVersionText(
   version: string,
-  manifest: NpmPackageManifest | null | undefined,
-  githubRepoUrl?: string,
+  githubRepoUrl: string | undefined,
 ): Promise<string> {
-  const githubUrl =
-    githubRepoUrl ?? (manifest ? extractGitHubRepoUrl(manifest) : undefined);
-
-  if (!githubUrl) {
+  if (!githubRepoUrl) {
     return `\`${version}\``;
   }
 
-  const releaseUrl = await fetchGitHubReleaseUrl(githubUrl, version);
-  return `<${releaseUrl ?? `${githubUrl}/releases`}|${version}>`;
+  const releaseUrl = await fetchGitHubReleaseUrl(githubRepoUrl, version);
+  return `<${releaseUrl ?? `${githubRepoUrl}/releases`}|${version}>`;
 }

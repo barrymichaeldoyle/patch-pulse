@@ -9,7 +9,7 @@ import {
 import { internalAction } from './_generated/server';
 import { internal } from './_generated/api';
 import { Id } from './_generated/dataModel';
-import { extractGitHubRepoUrl } from './slack/links';
+import { fetchGitHubRepoUrl } from './slack/links';
 import { formatUpdateLine } from './slack/format';
 import { formatUpdateLine as formatDiscordUpdateLine } from './discord/format';
 import {
@@ -109,12 +109,16 @@ export const checkForUpdates = internalAction({
             current: pkg.currentVersion,
             latest: version,
           });
+          // The polled manifest is abbreviated and never includes `repository`.
+          const githubRepoUrl =
+            (await fetchGitHubRepoUrl(pkg.name)) ?? pkg.githubRepoUrl;
           const line = formatUpdateLine(
             pkg.name,
             pkg.currentVersion,
             version,
             updateType,
             manifest,
+            githubRepoUrl,
           );
           const discordLine = formatDiscordUpdateLine(
             pkg.name,
@@ -122,12 +126,13 @@ export const checkForUpdates = internalAction({
             version,
             updateType,
             manifest,
+            githubRepoUrl,
           );
 
           await ctx.runMutation(internal.packages.upsertVersion, {
             name: pkg.name,
             version,
-            githubRepoUrl: extractGitHubRepoUrl(manifest),
+            githubRepoUrl,
             checkedAt: runStartedAt,
             etag,
           });

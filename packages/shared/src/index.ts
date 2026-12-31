@@ -111,6 +111,12 @@ export interface NpmPackageManifest {
   [key: string]: unknown;
 }
 
+/** Manifest of a single published version. */
+export interface NpmVersionManifest {
+  repository?: unknown;
+  [key: string]: unknown;
+}
+
 export interface FetchNpmPackageOptions {
   registryUrl?: string;
   userAgent?: string;
@@ -539,6 +545,36 @@ export async function fetchNpmPackageManifest(
     throw new Error('Unexpected 304 Not Modified without If-None-Match');
   }
   return result.manifest;
+}
+
+/**
+ * Fetches the manifest of the version tagged `latest`. Unlike the abbreviated
+ * package document it includes `repository`, without the cost of downloading
+ * the full metadata for every version.
+ */
+export async function fetchNpmLatestVersionManifest(
+  packageName: string,
+  options: Pick<FetchNpmPackageOptions, 'registryUrl' | 'userAgent'> = {},
+): Promise<NpmVersionManifest> {
+  const { registryUrl, userAgent } = options;
+  const response = await fetch(
+    `${createRegistryUrl(packageName, registryUrl)}/latest`,
+    {
+      headers: {
+        Accept: FULL_MANIFEST_ACCEPT,
+        ...(userAgent ? { 'User-Agent': userAgent } : {}),
+      },
+    },
+  );
+
+  if (!response.ok) {
+    throw Object.assign(
+      new Error(`HTTP ${response.status}: ${response.statusText}`),
+      { status: response.status },
+    );
+  }
+
+  return (await response.json()) as NpmVersionManifest;
 }
 
 export async function fetchNpmLatestVersion(
