@@ -561,6 +561,48 @@ describe('durable notification delivery', () => {
     expect(new Set(pending.map((row) => row.subscriptionId)).size).toBe(106);
   });
 
+  it('reports confirmed failures once per attempt and clears recovered deliveries', async () => {
+    const { t, release } = await fixture();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    await t.mutation(internal.polling.recordRelease, release);
+    const report = () => t.query(internal.polling.failingDeliveries, {});
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      const [item] = (await t.mutation(internal.polling.claim, {})).items;
+      const receipt = {
+        items: [{ id: item._id, attempt }],
+        sent: attempt === 4,
+      };
+      await t.mutation(internal.polling.settle, receipt);
+      await t.mutation(internal.polling.settle, receipt);
+      if (attempt === 3) {
+        expect((await report()).items).toEqual([
+          {
+            id: item._id,
+            failures: 3,
+            lastFailedAt: Date.now(),
+            dueAt: Date.now() + 240000,
+          },
+        ]);
+        await t.action(internal.polling.reportFailures, {});
+        expect(console.error).toHaveBeenCalledWith('delivery_backlog', {
+          count: 1,
+          truncated: false,
+          highestFailures: 3,
+        });
+      } else expect((await report()).items).toEqual([]);
+      vi.advanceTimersByTime(3600000);
+    }
+    expect(
+      vi
+        .mocked(console.error)
+        .mock.calls.filter(([name]) => name === 'delivery_repeated_failure'),
+    ).toHaveLength(1);
+    expect(info).toHaveBeenCalledWith(
+      'delivery_recovered',
+      expect.objectContaining({ failures: 3 }),
+    );
+  });
+
   it('drops queued notifications when a subscription is removed', async () => {
     const { t, release, subs, rows } = await fixture();
     await t.mutation(internal.polling.recordRelease, release);
