@@ -16,4 +16,10 @@ crons.interval(
   internal.subscribers.checkDiscordMembership,
   { cursor: null },
 );
+crons.interval(
+  'deliver pending notifications',
+  { minutes: 1 },
+  internal.polling.deliverPending,
+  {},
+);
 export default crons;

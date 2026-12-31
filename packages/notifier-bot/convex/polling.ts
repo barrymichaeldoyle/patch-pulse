@@ -1,23 +1,26 @@
 import {
   getDependencyStatus,
+  isVersionOutdated,
   getUpdateType,
   getNpmLatestVersion,
   fetchNpmPackageManifestConditional,
   type UpdateType,
   type NpmPackageManifestFetchResult,
 } from '@patch-pulse/shared';
-import { internalAction } from './_generated/server';
+import { v, type ObjectType } from 'convex/values';
+import {
+  internalAction,
+  internalMutation,
+  type MutationCtx,
+  type ActionCtx,
+} from './_generated/server';
 import { internal } from './_generated/api';
-import { Id } from './_generated/dataModel';
+import type { Doc, Id } from './_generated/dataModel';
 import { fetchGitHubRepoUrl } from './slack/links';
 import { formatUpdateLine } from './slack/format';
 import { formatUpdateLine as formatDiscordUpdateLine } from './discord/format';
-import {
-  chatPostMessage,
-  conversationsFindByName,
-  PrivateChannelError,
-} from './slack/api';
-import { sendChannelMessage, DiscordMissingAccessError } from './discord/api';
+import { chatPostMessage, conversationsFindByName } from './slack/api';
+import { sendChannelMessage } from './discord/api';
 
 const UPDATE_TYPE_RANK: Record<UpdateType, number> = {
   patch: 0,
@@ -36,22 +39,6 @@ function meetsThreshold(
 export const checkForUpdates = internalAction({
   args: {},
   handler: async (ctx) => {
-    // Collect updates: subscriberId → destination key → { lines, subscription stamps to write after send }
-    // Key format: "channel:<id>" | "dm:<userId>" | "default" (legacy fallback)
-    type DestinationEntry = {
-      lines: string[];
-      discordLines: string[];
-      packageNames: string[];
-      stamps: Array<{
-        subscriptionId: Id<'subscriptions'>;
-        newVersion: string;
-      }>;
-    };
-    const updatesBySubscriber = new Map<
-      Id<'subscribers'>,
-      Map<string, DestinationEntry>
-    >();
-
     const runStartedAt = Date.now() + 1;
 
     while (true) {
@@ -129,53 +116,17 @@ export const checkForUpdates = internalAction({
             githubRepoUrl,
           );
 
-          await ctx.runMutation(internal.packages.upsertVersion, {
-            name: pkg.name,
+          await ctx.runMutation(internal.polling.recordRelease, {
+            packageId: pkg._id,
+            previous: pkg.currentVersion,
             version,
             githubRepoUrl,
             checkedAt: runStartedAt,
             etag,
+            updateType,
+            slackLine: line,
+            discordLine,
           });
-
-          console.log(
-            `updated ${pkg.name} from ${pkg.currentVersion} to ${version}`,
-          );
-
-          const subscriptions = await ctx.runQuery(
-            internal.subscriptions.getSubscribersOfPackage,
-            { packageId: pkg._id },
-          );
-
-          for (const sub of subscriptions) {
-            const threshold = sub.minUpdateType ?? 'patch';
-            if (!meetsThreshold(updateType, threshold)) continue;
-
-            if (!sub.channelId && !sub.userId) continue;
-            const key = sub.channelId
-              ? `channel:${sub.channelId}`
-              : `dm:${sub.userId}`;
-
-            const channelMap =
-              updatesBySubscriber.get(sub.subscriberId) ??
-              new Map<string, DestinationEntry>();
-            const entry =
-              channelMap.get(key) ??
-              ({
-                lines: [] as string[],
-                discordLines: [] as string[],
-                packageNames: [] as string[],
-                stamps: [] as Array<{
-                  subscriptionId: Id<'subscriptions'>;
-                  newVersion: string;
-                }>,
-              } satisfies DestinationEntry);
-            entry.lines.push(line);
-            entry.discordLines.push(discordLine);
-            entry.packageNames.push(pkg.name);
-            entry.stamps.push({ subscriptionId: sub._id, newVersion: version });
-            channelMap.set(key, entry);
-            updatesBySubscriber.set(sub.subscriberId, channelMap);
-          }
         } else {
           await ctx.runMutation(internal.packages.touchLastChecked, {
             packageId: pkg._id,
@@ -186,181 +137,249 @@ export const checkForUpdates = internalAction({
       }
     }
 
-    if (updatesBySubscriber.size === 0) return;
+    await drain(ctx);
+  },
+});
 
-    // Send one message per (subscriber, channel) pair
-    for (const [subscriberId, channelMap] of updatesBySubscriber) {
-      const subscriber = await ctx.runQuery(internal.subscribers.getById, {
-        subscriberId,
-      });
-      if (!subscriber?.active) continue;
+const releaseFields = {
+  packageId: v.id('packages'),
+  version: v.string(),
+  updateType: v.union(
+    v.literal('major'),
+    v.literal('minor'),
+    v.literal('patch'),
+  ),
+  slackLine: v.string(),
+  discordLine: v.string(),
+};
+const pageArgs = {
+  ...releaseFields,
+  name: v.string(),
+  cutoff: v.number(),
+  cursor: v.union(v.string(), v.null()),
+};
+type ReleasePage = ObjectType<typeof pageArgs>;
 
-      if (subscriber.type === 'discord') {
-        for (const [
-          key,
-          { discordLines, stamps, packageNames },
-        ] of channelMap) {
-          if (!key.startsWith('channel:')) continue;
-          const targetChannelId = key.slice('channel:'.length);
+async function enqueuePage(ctx: MutationCtx, args: ReleasePage) {
+  const { packageId, cutoff, cursor, ...release } = args;
+  const page = await ctx.db
+    .query('subscriptions')
+    .withIndex('by_package_subscriber_channel', (q) =>
+      q.eq('packageId', packageId),
+    )
+    .paginate({ cursor, numItems: 100 });
+  for (const sub of page.page) {
+    if (
+      sub._creationTime > cutoff ||
+      !meetsThreshold(args.updateType, sub.minUpdateType ?? 'patch') ||
+      (!sub.channelId && !sub.userId) ||
+      sub.lastNotifiedVersion === args.version
+    )
+      continue;
+    if (!(await ctx.db.get(sub.subscriberId))?.active) continue;
+    await ctx.db.insert('deliveries', {
+      ...release,
+      subscriberId: sub.subscriberId,
+      subscriptionId: sub._id,
+      attempts: 0,
+      dueAt: Date.now(),
+    });
+  }
+  if (!page.isDone)
+    await ctx.scheduler.runAfter(0, internal.polling.continueRelease, {
+      ...args,
+      cursor: page.continueCursor,
+    });
+}
+export const continueRelease = internalMutation({
+  args: pageArgs,
+  handler: enqueuePage,
+});
 
-          const header =
-            discordLines.length === 1
-              ? `📦 **${packageNames[0] ?? 'package'} update**`
-              : `📦 **${discordLines.length} npm package updates**`;
+export const recordRelease = internalMutation({
+  args: {
+    ...releaseFields,
+    previous: v.string(),
+    checkedAt: v.number(),
+    etag: v.optional(v.string()),
+    githubRepoUrl: v.optional(v.string()),
+  },
+  handler: async (
+    ctx,
+    { previous, checkedAt, etag, githubRepoUrl, ...release },
+  ) => {
+    const pkg = await ctx.db.get(release.packageId);
+    // A concurrent poll may have already committed this release.
+    if (!pkg || pkg.currentVersion !== previous) return;
+    await ctx.db.patch(pkg._id, {
+      currentVersion: release.version,
+      lastChecked: checkedAt,
+      etag,
+      githubRepoUrl: githubRepoUrl ?? pkg.githubRepoUrl,
+    });
+    await enqueuePage(ctx, {
+      ...release,
+      name: pkg.name,
+      cutoff: Date.now() + 1,
+      cursor: null,
+    });
+  },
+});
 
-          const DISCORD_CHAR_LIMIT = 1800;
-          const batches: string[][] = [];
-          let batch: string[] = [];
-          let batchLen = header.length + 2;
-          for (const dl of discordLines) {
-            if (
-              batch.length > 0 &&
-              batchLen + dl.length + 1 > DISCORD_CHAR_LIMIT
-            ) {
-              batches.push(batch);
-              batch = [];
-              batchLen = 0;
-            }
-            batch.push(dl);
-            batchLen += dl.length + 1;
-          }
-          if (batch.length > 0) batches.push(batch);
-
-          let allBatchesSent = true;
-          for (const batchLines of batches) {
-            try {
-              await sendChannelMessage(
-                targetChannelId,
-                `${header}\n\n${batchLines.join('\n')}`,
-              );
-            } catch (error) {
-              allBatchesSent = false;
-              if (error instanceof DiscordMissingAccessError) {
-                console.warn(
-                  `Discord: missing access for channel ${targetChannelId}`,
-                );
-              } else {
-                console.error(
-                  `Discord: error sending to ${targetChannelId}:`,
-                  error,
-                );
-              }
-              break;
-            }
-          }
-
-          if (allBatchesSent && batches.length > 0) {
-            for (const { subscriptionId, newVersion } of stamps) {
-              await ctx.runMutation(
-                internal.subscriptions.updateLastNotifiedVersion,
-                { subscriptionId, version: newVersion },
-              );
-            }
-          }
-        }
+const MINUTE = 60_000;
+const PAGE_SIZE = 100;
+type Claimed = Doc<'deliveries'> & {
+  target: string;
+  channel: boolean;
+  discord: boolean;
+};
+export const claim = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now();
+    const due = await ctx.db
+      .query('deliveries')
+      .withIndex('by_dueAt', (q) => q.lte('dueAt', now))
+      .take(PAGE_SIZE);
+    const items: Claimed[] = [];
+    for (const row of due) {
+      const sub = await ctx.db.get(row.subscriptionId);
+      const owner = await ctx.db.get(row.subscriberId);
+      const target = sub?.channelId ?? sub?.userId;
+      if (
+        !owner?.active ||
+        !sub ||
+        !target ||
+        !meetsThreshold(row.updateType, sub.minUpdateType ?? 'patch') ||
+        (owner.type === 'discord' && !sub.channelId) ||
+        !isVersionOutdated({
+          current: sub.lastNotifiedVersion,
+          latest: row.version,
+        })
+      ) {
+        await ctx.db.delete(row._id);
         continue;
       }
-
-      const details = await ctx.runQuery(internal.subscribers.getSlackDetails, {
-        subscriberId,
+      // Lease beyond the action runtime. A crashed worker needs no manual reset.
+      const patch = { attempts: row.attempts + 1, dueAt: now + 11 * MINUTE };
+      await ctx.db.patch(row._id, patch);
+      items.push({
+        ...row,
+        ...patch,
+        target,
+        channel: !!sub.channelId,
+        discord: owner.type === 'discord',
       });
+    }
+    return { items, more: due.length === PAGE_SIZE };
+  },
+});
 
-      if (!details) continue;
-
-      for (const [
-        key,
-        { lines: updates, stamps, packageNames },
-      ] of channelMap) {
-        const rawTarget = key.startsWith('channel:')
-          ? key.slice('channel:'.length)
-          : key.slice('dm:'.length);
-
-        // If this is a channel key whose value doesn't look like a Slack channel ID
-        // (e.g. it was stored as a name like "new-releases"), resolve it before sending.
-        let targetChannel = rawTarget;
-        if (
-          key.startsWith('channel:') &&
-          !/^[CGD][A-Z0-9_]+$/i.test(rawTarget)
-        ) {
-          let resolved: { id: string; name: string } | null = null;
-          try {
-            resolved = await conversationsFindByName(
-              details.accessToken,
-              rawTarget,
-            );
-          } catch (err) {
-            console.warn(`could not look up channel "${rawTarget}":`, err);
-            continue;
-          }
-          if (!resolved) {
-            console.warn(
-              `channel "${rawTarget}" not found in workspace — skipping`,
-            );
-            continue;
-          }
-          targetChannel = resolved.id;
-          // Fix all subscriptions for this subscriber that have the bad channel ID
-          await ctx.runMutation(internal.subscriptions.fixChannelIds, {
-            subscriberId,
-            oldChannelId: rawTarget,
-            newChannelId: resolved.id,
-            newChannelName: resolved.name,
-          });
-        }
-
-        // Chunk updates into messages under ~3500 chars to stay within Slack's limits
-        const SLACK_CHAR_LIMIT = 3500;
-        const batches: string[][] = [];
-        let batch: string[] = [];
-        let batchLen = 0;
-        for (const line of updates) {
-          if (
-            batch.length > 0 &&
-            batchLen + line.length + 1 > SLACK_CHAR_LIMIT
-          ) {
-            batches.push(batch);
-            batch = [];
-            batchLen = 0;
-          }
-          batch.push(line);
-          batchLen += line.length + 1;
-        }
-        if (batch.length > 0) batches.push(batch);
-
-        let allBatchesSent = true;
-        const header =
-          updates.length === 1
-            ? `📦 *${packageNames[0] ?? 'package'} update*`
-            : `📦 *${updates.length} npm package updates*`;
-        for (const batchLines of batches) {
-          const text = `${header}\n\n` + batchLines.join('\n');
-          try {
-            await chatPostMessage(details.accessToken, targetChannel, text);
-          } catch (error) {
-            allBatchesSent = false;
-            if (error instanceof PrivateChannelError) {
-              console.warn(
-                `skipping private channel ${targetChannel}: bot not invited`,
-              );
-            } else {
-              console.error(`error sending to ${targetChannel}:`, error);
-            }
-            break;
-          }
-        }
-
-        if (allBatchesSent && batches.length > 0) {
-          for (const { subscriptionId, newVersion } of stamps) {
-            await ctx.runMutation(
-              internal.subscriptions.updateLastNotifiedVersion,
-              {
-                subscriptionId,
-                version: newVersion,
-              },
-            );
-          }
-        }
+export const settle = internalMutation({
+  args: {
+    items: v.array(v.object({ id: v.id('deliveries'), attempt: v.number() })),
+    sent: v.boolean(),
+  },
+  handler: async (ctx, { items, sent }) => {
+    for (const { id, attempt } of items) {
+      const row = await ctx.db.get(id);
+      if (!row || row.attempts !== attempt) continue;
+      if (!sent) {
+        const delay = Math.min(2 ** (attempt - 1), 360);
+        await ctx.db.patch(id, { dueAt: Date.now() + delay * MINUTE });
+        continue;
       }
+      const sub = await ctx.db.get(row.subscriptionId);
+      if (
+        sub &&
+        isVersionOutdated({
+          current: sub.lastNotifiedVersion,
+          latest: row.version,
+        })
+      ) {
+        await ctx.db.patch(sub._id, { lastNotifiedVersion: row.version });
+      }
+      await ctx.db.delete(id);
     }
   },
 });
+
+async function sendGroup(ctx: ActionCtx, group: Claimed[]) {
+  const { subscriberId, discord, channel, target } = group[0];
+  let destination = target;
+  let token: string | undefined;
+  if (!discord) {
+    const details = await ctx.runQuery(internal.subscribers.getSlackDetails, {
+      subscriberId,
+    });
+    if (!details) throw new Error('Slack credentials unavailable');
+    token = details.accessToken;
+    if (channel && !/^[CGD][A-Z0-9_]+$/i.test(target)) {
+      const resolved = await conversationsFindByName(token, target);
+      if (!resolved) throw new Error('Channel unavailable');
+      destination = resolved.id;
+      await ctx.runMutation(internal.subscriptions.fixChannelIds, {
+        subscriberId,
+        oldChannelId: target,
+        newChannelId: destination,
+        newChannelName: resolved.name,
+      });
+    }
+  }
+  const bold = discord ? '**' : '*';
+  const title =
+    group.length === 1
+      ? group[0].name + ' update'
+      : group.length + ' npm package updates';
+  const header = '📦 ' + bold + title + bold + '\n\n';
+  const limit = discord ? 1900 : 3500;
+  while (group.length) {
+    let text = header;
+    let count = 0;
+    for (const item of group) {
+      let line = discord ? item.discordLine : item.slackLine;
+      if (header.length + line.length > limit)
+        line = line.split('\n')[0].slice(0, limit - header.length);
+      if (count && text.length + 1 + line.length > limit) break;
+      text += (count ? '\n' : '') + line;
+      count++;
+    }
+    if (discord) await sendChannelMessage(destination, text);
+    else await chatPostMessage(token!, destination, text);
+    await settleBatch(ctx, group.slice(0, count), true);
+    group.splice(0, count);
+  }
+}
+
+async function settleBatch(ctx: ActionCtx, rows: Claimed[], sent: boolean) {
+  await ctx.runMutation(internal.polling.settle, {
+    items: rows.map((row) => ({ id: row._id, attempt: row.attempts })),
+    sent,
+  });
+}
+async function drain(ctx: ActionCtx): Promise<void> {
+  const { items, more } = await ctx.runMutation(internal.polling.claim, {});
+  const groups = new Map<string, Claimed[]>();
+  for (const item of items) {
+    const key = JSON.stringify([item.subscriberId, item.channel, item.target]);
+    const group = groups.get(key) ?? [];
+    group.push(item);
+    groups.set(key, group);
+  }
+  for (const group of groups.values()) {
+    try {
+      await sendGroup(ctx, group);
+    } catch (error) {
+      console.error(
+        'Notification delivery failed; retrying',
+        group.length,
+        error,
+      );
+      await settleBatch(ctx, group, false);
+    }
+  }
+  if (more)
+    await ctx.scheduler.runAfter(0, internal.polling.deliverPending, {});
+}
+
+export const deliverPending = internalAction({ args: {}, handler: drain });

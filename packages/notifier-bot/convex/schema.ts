@@ -62,6 +62,24 @@ export default defineSchema({
     ...pendingPackageFields,
   }).index('by_check_id_and_package_index', ['checkId', 'packageIndex']),
 
+  deliveries: defineTable({
+    subscriberId: v.id('subscribers'),
+    subscriptionId: v.id('subscriptions'),
+    name: v.string(),
+    version: v.string(),
+    updateType: v.union(
+      v.literal('major'),
+      v.literal('minor'),
+      v.literal('patch'),
+    ),
+    slackLine: v.string(),
+    discordLine: v.string(),
+    attempts: v.number(),
+    dueAt: v.number(),
+  })
+    .index('by_dueAt', ['dueAt'])
+    .index('by_subscriber', ['subscriberId']),
+
   subscriptions: defineTable({
     packageId: v.id('packages'),
     subscriberId: v.id('subscribers'),

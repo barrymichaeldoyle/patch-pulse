@@ -420,3 +420,153 @@ describe('polling', () => {
     expect(pkg?.githubRepoUrl).toBe('https://github.com/facebook/react');
   });
 });
+
+describe('durable notification delivery', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  async function fixture(discord = false) {
+    const t = convexTest(schema, modules);
+    const subscriberId = discord
+      ? await t.mutation(internal.subscribers.upsertDiscordGuild, {
+          guildId: '123',
+          guildName: 'Guild',
+        })
+      : await seedWorkspace(t);
+    async function track(name: string) {
+      const packageId = await t.mutation(internal.packages.upsertVersion, {
+        name,
+        version: '1.0.0',
+      });
+      await t.mutation(internal.subscriptions.create, {
+        subscriberId,
+        packageId,
+        channelId: 'C123',
+        lastNotifiedVersion: '1.0.0',
+      });
+      return {
+        packageId,
+        previous: '1.0.0',
+        version: '2.0.0',
+        checkedAt: Date.now(),
+        updateType: 'major' as const,
+        slackLine: name,
+        discordLine: name.repeat(1100),
+      };
+    }
+    const release = await track('a');
+    const rows = () => t.run((ctx) => ctx.db.query('deliveries').collect());
+    const subs = () =>
+      t.query(internal.subscriptions.getBySubscriber, { subscriberId });
+    return { t, release, track, rows, subs };
+  }
+
+  it('retries failed Slack posts independently of registry polling', async () => {
+    const { t, rows, subs } = await fixture();
+    const npm = makeNpmFetch({ a: '2.0.0' });
+    let sends = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        if (input.includes('chat.postMessage'))
+          return Response.json({ ok: ++sends > 1, error: 'unavailable' });
+        return npm(input, init);
+      }),
+    );
+    await t.action(internal.polling.checkForUpdates, {});
+    expect((await rows())[0].attempts).toBe(1);
+    expect((await subs())[0].lastNotifiedVersion).toBe('1.0.0');
+    await t.action(internal.polling.deliverPending, {});
+    expect(sends).toBe(1);
+    vi.advanceTimersByTime(60000);
+    await t.action(internal.polling.deliverPending, {});
+    expect(sends).toBe(2);
+    expect(await rows()).toEqual([]);
+    expect((await subs())[0].lastNotifiedVersion).toBe('2.0.0');
+  });
+
+  it('commits once, recovers an expired claim and ignores stale acknowledgements', async () => {
+    const { t, release, rows } = await fixture();
+    await t.mutation(internal.polling.recordRelease, release);
+    await t.mutation(internal.polling.recordRelease, release);
+    const first = await t.mutation(internal.polling.claim, {});
+    expect(first.items).toHaveLength(1);
+    expect((await t.mutation(internal.polling.claim, {})).items).toEqual([]);
+    vi.advanceTimersByTime(11 * 60000);
+    expect(
+      (await t.mutation(internal.polling.claim, {})).items[0].attempts,
+    ).toBe(2);
+    await t.mutation(internal.polling.settle, {
+      items: [{ id: first.items[0]._id, attempt: 1 }],
+      sent: true,
+    });
+    expect(await rows()).toHaveLength(1);
+    await t.mutation(internal.subscribers.uninstallSlack, { teamId: TEAM_ID });
+    expect(await rows()).toEqual([]);
+  });
+
+  it('retries only the unsent Discord batch', async () => {
+    const { t, track, release, rows } = await fixture(true);
+    vi.stubEnv('DISCORD_BOT_TOKEN', 'test');
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({}));
+    vi.stubGlobal('fetch', send);
+    await t.mutation(internal.polling.recordRelease, release);
+    await t.mutation(internal.polling.recordRelease, await track('b'));
+    await t.action(internal.polling.deliverPending, {});
+    expect(await rows()).toHaveLength(1);
+    vi.advanceTimersByTime(60000);
+    await t.action(internal.polling.deliverPending, {});
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls[2][1].body).toContain('b'.repeat(1100));
+    expect(await rows()).toEqual([]);
+  });
+
+  it('queues every page once and excludes later subscribers', async () => {
+    const { t, release, subs, rows } = await fixture();
+    const [{ subscriberId, packageId }] = await subs();
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 105; i++)
+        await ctx.db.insert('subscriptions', {
+          subscriberId,
+          packageId,
+          userId: 'U' + i,
+          subscriptionDate: Date.now(),
+          lastNotifiedVersion: '1.0.0',
+        });
+    });
+    vi.setSystemTime(Date.now() + 1000);
+    await t.mutation(internal.polling.recordRelease, release);
+    vi.setSystemTime(Date.now() + 1000);
+    await t.mutation(internal.subscriptions.create, {
+      subscriberId,
+      packageId,
+      userId: 'UZZ',
+      lastNotifiedVersion: '1.0.0',
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const pending = await rows();
+    expect(pending).toHaveLength(106);
+    expect(new Set(pending.map((row) => row.subscriptionId)).size).toBe(106);
+  });
+
+  it('drops queued notifications when a subscription is removed', async () => {
+    const { t, release, subs, rows } = await fixture();
+    await t.mutation(internal.polling.recordRelease, release);
+    const [sub] = await subs();
+    await t.run((ctx) => ctx.db.delete(sub._id));
+    expect((await t.mutation(internal.polling.claim, {})).items).toEqual([]);
+    expect(await rows()).toEqual([]);
+  });
+});

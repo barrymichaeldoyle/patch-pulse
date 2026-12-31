@@ -127,10 +127,16 @@ The poller:
 1. loads tracked packages
 2. fetches npm metadata
 3. determines whether an update is available
-4. stores the newest version
-5. stores GitHub repo metadata when available
-6. groups matching subscriptions by subscriber-specific target
-7. sends one notification per target channel
+4. commits the version, GitHub metadata and the first page of pending deliveries in one transaction, scheduling any remaining pages in that transaction
+5. groups pending alerts by destination and acknowledges each successful message separately
+
+### Delivery retries
+
+The poller and a one-minute cron claim up to 100 due rows from `deliveries`. Each claim leases the rows for 11 minutes so another worker can recover after a crash. An attempt number prevents an expired worker from acknowledging a newer claim.
+
+Workers check the current subscription, notification threshold and installation before sending. A successful acknowledgment advances the subscription version and deletes the delivered rows together. Failed sends retry after one minute, then double the interval up to six hours. Uninstall cleanup removes pending rows. Alerts superseded by a successful newer notification are discarded.
+
+A provider can accept a message just before the worker crashes. The next worker may deliver that message again. Inspect the attempts and dueAt fields for persistent failures such as missing channel permissions.
 
 ## GitHub Link Handling
 
