@@ -10,4 +10,10 @@ crons.interval(
   {},
 );
 
+crons.interval(
+  'verify Discord membership',
+  { hours: 24 },
+  internal.subscribers.checkDiscordMembership,
+  { cursor: null },
+);
 export default crons;

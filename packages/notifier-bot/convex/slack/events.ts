@@ -19,9 +19,20 @@ export const slackEvents = httpAction(async (ctx, request) => {
         data.event?.type === 'app_uninstalled' ||
         data.event?.type === 'tokens_revoked'
       ) {
-        await ctx.runMutation(internal.subscribers.setInactive, {
-          teamId: data.team_id,
-        });
+        if (
+          typeof data.team_id !== 'string' ||
+          !Number.isSafeInteger(data.event_time)
+        )
+          return new Response(null, { status: 400 });
+        const args = { teamId: data.team_id, eventTime: data.event_time };
+        if (data.event.type === 'app_uninstalled') {
+          await ctx.runMutation(internal.subscribers.uninstallSlack, args);
+        } else if (
+          Array.isArray(data.event.tokens?.bot) &&
+          data.event.tokens.bot.length
+        ) {
+          await ctx.runMutation(internal.subscribers.setInactive, args);
+        }
       } else if (
         data.event?.type === 'app_home_opened' &&
         data.event?.tab === 'home'
