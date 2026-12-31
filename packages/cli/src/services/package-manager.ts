@@ -1,7 +1,11 @@
 import { spawn } from 'child_process';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { type PackageManager, type UpdateableDependency } from '../types';
+import {
+  type DependencySource,
+  type PackageManager,
+  type UpdateableDependency,
+} from '../types';
 import { ansi } from '../ui/ansi';
 import { withFileLock } from '../utils/fileLock';
 import { preserveWildcardPrefix } from '../utils/parseVersion';
@@ -121,6 +125,15 @@ function runPackageManagerCommand({
   });
 }
 
+// Only replace a single version whose operator still admits the new version.
+export function canUpdateSource(source: DependencySource): boolean {
+  const spec =
+    source.sourceType === 'catalog'
+      ? source.resolvedVersion
+      : source.rawVersion;
+  return /^(?:\^|~|=|>=|<=)?\d+\.\d+\.\d+$/.test(spec);
+}
+
 /**
  * Updates dependencies based on update type
  * @param dependencies - Array of dependencies to update
@@ -138,6 +151,7 @@ export async function updateDependencies({
   packageManager: PackageManagerInfo;
   runInstallCommand?: RunInstallCommand;
 }): Promise<void> {
+  dependencies = dependencies.filter((dep) => canUpdateSource(dep.source));
   if (dependencies.length === 0) {
     console.log(ansi.yellow('No dependencies to update'));
     return;

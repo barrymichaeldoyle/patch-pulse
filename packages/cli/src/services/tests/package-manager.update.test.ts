@@ -15,6 +15,58 @@ describe('updateDependencies', () => {
     tempDirs.length = 0;
   });
 
+  it.each([
+    '>=2.0.0 <2.1.0',
+    '^1.0.0 || ^2.0.0',
+    '1.0.0 - 2.0.0',
+    'npm:other@^1.0.0',
+    '1.x',
+    '<2.0.0',
+    '>1.0.0',
+  ])(
+    'skips unsafe direct and catalog specs without installing (%s)',
+    async (spec) => {
+      const install = vi.fn(async () => {});
+      const cwd = createTempFixtureCopy({
+        fixturePath: fileURLToPath(
+          new URL('../../../e2e/monorepo/fixtures/', import.meta.url),
+        ),
+        tempDirs,
+      });
+      const workspaceManifestPath = join(cwd, 'pnpm-workspace.yaml');
+      const packageJsonPath = join(cwd, 'packages/app/package.json');
+      const readFiles = () =>
+        [packageJsonPath, workspaceManifestPath].map((path) =>
+          readFileSync(path, 'utf8'),
+        );
+      const before = readFiles();
+      await updateDependencies({
+        cwd,
+        packageManager: getPackageManagerInfo('pnpm'),
+        runInstallCommand: install,
+        dependencies: (['direct', 'catalog'] as const).map((sourceType) => ({
+          packageName: 'react',
+          currentVersion: spec,
+          latestVersion: '2.1.3',
+          updateType: 'minor',
+          category: 'Dependencies',
+          source: {
+            sourceType,
+            packageJsonPath,
+            workspaceManifestPath,
+            projectDisplayName: 'app',
+            projectRelativePath: 'packages/app',
+            section: 'dependencies',
+            rawVersion: sourceType === 'catalog' ? 'catalog:' : spec,
+            resolvedVersion: spec,
+          },
+        })),
+      });
+      expect(readFiles()).toEqual(before);
+      expect(install).not.toHaveBeenCalled();
+    },
+  );
+
   it('updates direct dependencies in package.json files', async () => {
     const fixturePath = fileURLToPath(
       new URL('../../../e2e/basic/fixtures/', import.meta.url),
