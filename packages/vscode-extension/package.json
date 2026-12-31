@@ -18,7 +18,8 @@
   ],
   "activationEvents": [
     "onLanguage:json",
-    "workspaceContains:**/package.json"
+    "workspaceContains:**/package.json",
+    "onLanguage:jsonc"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -32,12 +33,12 @@
     "commands": [
       {
         "command": "patch-pulse.checkVersions",
-        "title": "Patch Pulse: Check Package Versions",
+        "title": "Check Package Versions",
         "category": "Patch Pulse"
       },
       {
         "command": "patch-pulse.refreshVersions",
-        "title": "Patch Pulse: Refresh Package Versions",
+        "title": "Refresh Package Versions",
         "category": "Patch Pulse"
       }
     ],
@@ -57,7 +58,9 @@
         "patchPulse.updateInterval": {
           "type": "number",
           "default": 3600,
-          "description": "Update interval in seconds (default: 1 hour)"
+          "description": "Seconds between automatic checks. Set to 0 to disable periodic refresh.",
+          "minimum": 0,
+          "maximum": 2147483
         }
       }
     }
@@ -69,13 +72,30 @@
     "watch:esbuild": "node esbuild.js --watch",
     "watch:tsc": "tsc --noEmit --watch --project tsconfig.json",
     "package": "pnpm run check-types && pnpm run lint && node esbuild.js --production",
-    "check-types": "tsc --noEmit"
+    "check-types": "tsc --noEmit",
+    "lint": "oxlint src",
+    "vsix": "pnpm dlx @vscode/vsce@4.1.1 package --no-dependencies",
+    "test": "vitest run"
   },
   "devDependencies": {
     "@types/node": "26.6.4",
-    "@types/vscode": "1.140.0"
+    "@types/vscode": "1.96.0"
   },
   "dependencies": {
-    "@patch-pulse/shared": "workspace:*"
+    "@patch-pulse/shared": "workspace:*",
+    "jsonc-parser": "3.3.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/barrymichaeldoyle/patch-pulse.git",
+    "directory": "packages/vscode-extension"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
   }
 }

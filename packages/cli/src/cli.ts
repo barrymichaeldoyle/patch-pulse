@@ -4,7 +4,13 @@ import {
   displayDependencyResults,
   formatDependencyResult,
 } from './core/dependency-checker';
-import { getConfig } from './services/config';
+import { registryResolver } from '@patch-pulse/shared/registry';
+import {
+  getConfig,
+  mergeConfigs,
+  readConfigFile,
+  parseCliConfig,
+} from './services/config';
 import { checkForCliUpdate } from './services/npm';
 import {
   createReleaseAgePolicy,
@@ -19,7 +25,7 @@ import {
   updateDependencies,
 } from './services/package-manager';
 import { type DependencyInfo, type UpdateableDependency } from './types';
-import { scanWorkspace } from './services/workspace';
+import { scanWorkspace, workspaceRoot } from './services/workspace';
 import { displayHelp } from './ui/display/help';
 import { displayLicense } from './ui/display/license';
 import { displayAbout } from './ui/display/about';
@@ -64,6 +70,8 @@ const VALID_FLAGS = [
   '--skip',
   '--package-manager',
   '--project',
+  '--update',
+  '--dry-run',
   '--hide-clean',
   '--expand',
   '--fail',
@@ -90,6 +98,7 @@ export async function runCli({
     args: argv,
     validFlags: VALID_FLAGS,
     singleValueFlags: [
+      '--update',
       '--package-manager',
       '--project',
       '--minimum-release-age',
@@ -125,13 +134,47 @@ export async function runCli({
     return 1;
   }
 
+  const dryRun = argv.includes('--dry-run');
+  const mode = argv.includes('--update')
+    ? getFlagValue(argv, '--update')
+    : dryRun
+      ? 'latest'
+      : undefined;
+  if (
+    argv.includes('--update') &&
+    (!mode ||
+      !['patch', 'minor', 'latest'].includes(mode) ||
+      argv.indexOf('--update') !== argv.lastIndexOf('--update'))
+  ) {
+    console.error('Use --update patch, minor or latest');
+    return 1;
+  }
+  if (
+    mode &&
+    (jsonOutput || argv.includes('-i') || argv.includes('--interactive'))
+  ) {
+    console.error(
+      'Use --update or --dry-run separately from --json and --interactive',
+    );
+    return 1;
+  }
+
   try {
     const allDependencies: DependencyInfo[] = [];
-    const config = getConfig({ argv, cwd });
+    let scanFailed = false;
+    const root = workspaceRoot(cwd);
+    const registryFor = registryResolver(root);
+    const config =
+      root === cwd
+        ? getConfig({ argv, cwd })
+        : mergeConfigs(
+            mergeConfigs(readConfigFile(root), readConfigFile(cwd) ?? {}),
+            parseCliConfig(argv),
+          );
     const packageManagerName =
-      config.packageManager ?? detectPackageManager(cwd).name;
+      config.packageManager ?? detectPackageManager(root).name;
     const releaseAgeSettings = resolveReleaseAgeSettings({
-      cwd,
+      cwd: root,
       config,
       packageManager: packageManagerName,
     });
@@ -278,6 +321,8 @@ export async function runCli({
                   );
                 },
                 releaseAge,
+                registryFor,
+                limit: mode === 'patch' || mode === 'minor' ? mode : undefined,
                 silent: !streamInline,
               },
             );
@@ -294,6 +339,7 @@ export async function runCli({
               dependencyInfos: enrichedDependencies,
             });
           } catch (error) {
+            scanFailed = true;
             projectSpinner?.stop();
             console.error(
               ansi.red(
@@ -403,14 +449,22 @@ export async function runCli({
         ).length,
       });
 
-      if (config.interactive) {
-        const packageManager = config.packageManager
-          ? getPackageManagerInfo(config.packageManager)
-          : detectPackageManager(cwd);
-
-        const outdatedDeps = allDependencies.filter((dep) => {
+      if (
+        mode &&
+        (scanFailed ||
+          allDependencies.some(
+            (d) => !d.isSkipped && d.status === 'lookup-failed',
+          ))
+      ) {
+        console.error(
+          'Update cancelled because one or more registry checks failed.',
+        );
+        return 1;
+      }
+      if (config.interactive || mode) {
+        const eligible = allDependencies.filter((dep) => {
           if (!dep.isOutdated || dep.isSkipped || !dep.source) return false;
-          if (canUpdateSource(dep.source)) return true;
+          if (canUpdateSource(dep.source, dep.latestVersion)) return true;
           console.log(
             ansi.yellow(
               `Skipping automatic update for ${dep.packageName} (${dep.source.resolvedVersion}). Review this range manually.`,
@@ -418,61 +472,40 @@ export async function runCli({
           );
           return false;
         });
-        const updateType = await displayUpdatePrompt(outdatedDeps, config);
-
-        if (updateType === 'interrupt') {
-          return 130;
-        }
-
-        if (updateType) {
-          let depsToUpdate: UpdateableDependency[] = [];
-
-          if (updateType === 'patch') {
-            depsToUpdate = outdatedDeps
-              .filter((d) => d.updateType === 'patch' && d.latestVersion)
-              .map((d) => ({
-                packageName: d.packageName,
-                currentVersion: d.currentVersion,
-                latestVersion: d.latestVersion!,
-                updateType: d.updateType!,
-                category: d.category || 'Dependencies',
-                source: d.source!,
-              }));
-          } else if (updateType === 'minor') {
-            depsToUpdate = outdatedDeps
-              .filter(
-                (d) =>
-                  (d.updateType === 'minor' || d.updateType === 'patch') &&
-                  d.latestVersion,
+        const selection =
+          mode === 'latest'
+            ? 'all'
+            : (mode ?? (await displayUpdatePrompt(eligible, config)));
+        if (selection === 'interrupt') return 130;
+        if (selection) {
+          const dependencies: UpdateableDependency[] = eligible.flatMap(
+            (dep) => {
+              if (!dep.source || !dep.latestVersion || !dep.updateType)
+                return [];
+              if (
+                selection !== 'all' &&
+                dep.updateType !== 'patch' &&
+                !(selection === 'minor' && dep.updateType === 'minor')
               )
-              .map((d) => ({
-                packageName: d.packageName,
-                currentVersion: d.currentVersion,
-                latestVersion: d.latestVersion!,
-                updateType: d.updateType!,
-                category: d.category || 'Dependencies',
-                source: d.source!,
-              }));
-          } else if (updateType === 'all') {
-            depsToUpdate = outdatedDeps
-              .filter((d) => d.latestVersion)
-              .map((d) => ({
-                packageName: d.packageName,
-                currentVersion: d.currentVersion,
-                latestVersion: d.latestVersion!,
-                updateType: d.updateType!,
-                category: d.category || 'Dependencies',
-                source: d.source!,
-              }));
-          }
-
-          if (depsToUpdate.length > 0) {
-            await updateDependencies({
-              dependencies: depsToUpdate,
-              cwd,
-              packageManager,
-            });
-          }
+                return [];
+              return [
+                {
+                  packageName: dep.packageName,
+                  currentVersion: dep.currentVersion,
+                  latestVersion: dep.latestVersion,
+                  updateType: dep.updateType,
+                  category: dep.category ?? 'Dependencies',
+                  source: dep.source,
+                },
+              ];
+            },
+          );
+          await updateDependencies({
+            dependencies,
+            cwd: root,
+            packageManager: getPackageManagerInfo(packageManagerName),
+            dryRun,
+          });
         }
       }
 

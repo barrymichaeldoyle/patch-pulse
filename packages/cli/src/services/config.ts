@@ -203,9 +203,15 @@ export function mergeConfigs(
     merged.minimumReleaseAge = fileConfig.minimumReleaseAge;
   }
 
-  if (fileConfig?.minimumReleaseAgeExclude) {
+  if (
+    fileConfig?.minimumReleaseAgeExclude ||
+    cliConfig.minimumReleaseAgeExclude
+  ) {
     merged.minimumReleaseAgeExclude = [
-      ...new Set(fileConfig.minimumReleaseAgeExclude),
+      ...new Set([
+        ...(fileConfig?.minimumReleaseAgeExclude ?? []),
+        ...(cliConfig.minimumReleaseAgeExclude ?? []),
+      ]),
     ];
   }
 

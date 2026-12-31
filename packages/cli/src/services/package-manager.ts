@@ -8,7 +8,8 @@ import {
 } from '../types';
 import { ansi } from '../ui/ansi';
 import { withFileLock } from '../utils/fileLock';
-import { preserveWildcardPrefix } from '../utils/parseVersion';
+import { simpleUpdate } from '@patch-pulse/shared';
+import { parseTree, findNodeAtLocation } from 'jsonc-parser';
 import { pluralize } from '../utils/pluralize';
 
 interface PackageManagerInfo {
@@ -49,6 +50,7 @@ type RunInstallCommand = (args: {
 interface DirectDependencyUpdate {
   packageName: string;
   targetVersion: string;
+  expected: string;
   category: string;
   packageJsonPath: string;
   projectDisplayName: string;
@@ -60,6 +62,7 @@ interface CatalogDependencyUpdate {
   catalogName: string;
   packageName: string;
   targetVersion: string;
+  expected: string;
   workspaceManifestPath: string;
 }
 
@@ -71,6 +74,14 @@ interface CatalogDependencyUpdate {
 export function detectPackageManager(
   cwd: string = process.cwd(),
 ): PackageManagerInfo {
+  const manifest = join(cwd, 'package.json');
+  if (existsSync(manifest)) {
+    const declared = JSON.parse(readFileSync(manifest, 'utf8')).packageManager;
+    const name =
+      typeof declared === 'string' ? declared.split('@')[0] : undefined;
+    if (name && Object.hasOwn(PACKAGE_MANAGERS, name))
+      return PACKAGE_MANAGERS[name as PackageManager];
+  }
   for (const [, info] of Object.entries(PACKAGE_MANAGERS)) {
     const hasLockFile = info.lockFiles.some((lockFile) => {
       const lockFilePath = join(cwd, lockFile);
@@ -126,12 +137,19 @@ function runPackageManagerCommand({
 }
 
 // Only replace a single version whose operator still admits the new version.
-export function canUpdateSource(source: DependencySource): boolean {
-  const spec =
-    source.sourceType === 'catalog'
-      ? source.resolvedVersion
-      : source.rawVersion;
-  return /^(?:\^|~|=|>=|<=)?\d+\.\d+\.\d+$/.test(spec);
+export function canUpdateSource(
+  source: DependencySource,
+  latest?: string,
+): boolean {
+  return (
+    !!latest &&
+    simpleUpdate(
+      source.sourceType === 'direct'
+        ? source.rawVersion
+        : source.resolvedVersion,
+      latest,
+    ) !== undefined
+  );
 }
 
 /**
@@ -144,14 +162,18 @@ export async function updateDependencies({
   cwd,
   dependencies,
   packageManager,
+  dryRun = false,
   runInstallCommand = runPackageManagerCommand,
 }: {
   cwd: string;
   dependencies: UpdateableDependency[];
   packageManager: PackageManagerInfo;
+  dryRun?: boolean;
   runInstallCommand?: RunInstallCommand;
 }): Promise<void> {
-  dependencies = dependencies.filter((dep) => canUpdateSource(dep.source));
+  dependencies = dependencies.filter((dep) =>
+    canUpdateSource(dep.source, dep.latestVersion),
+  );
   if (dependencies.length === 0) {
     console.log(ansi.yellow('No dependencies to update'));
     return;
@@ -165,39 +187,72 @@ export async function updateDependencies({
 
   console.log(
     ansi.cyan(
-      `\n🔄 Updating ${dependencies.length} ${dependencyWord} using ${packageManager.name}...`,
+      `\n${dryRun ? 'Dry run: would update' : '🔄 Updating'} ${dependencies.length} ${dependencyWord} using ${packageManager.name}...`,
     ),
   );
 
   logDependencyChanges(dependencies);
 
-  try {
-    const directUpdates = collectDirectUpdates(dependencies);
-    const catalogUpdates = collectCatalogUpdates(dependencies);
-
-    if (directUpdates.length > 0) {
-      await updatePackageJsonFiles(directUpdates);
-    }
-
-    if (catalogUpdates.length > 0) {
-      await updateCatalogFiles(catalogUpdates);
-    }
-
-    await runInstallCommand({
-      command: packageManager.name,
-      cwd,
-      installArgs: packageManager.installArgs,
+  if (dryRun) return;
+  const direct = collectDirectUpdates(dependencies);
+  const catalogs = collectCatalogUpdates(dependencies);
+  const paths = [
+    ...new Set([
+      ...direct.map((d) => d.packageJsonPath),
+      ...catalogs.map((d) => d.workspaceManifestPath),
+    ]),
+  ].sort();
+  // Take locks in a stable order and keep them until install or rollback finishes.
+  async function apply(index: number): Promise<void> {
+    if (index < paths.length)
+      return withFileLock(paths[index], () => apply(index + 1), {
+        staleMs: Infinity,
+      });
+    const edits = paths.map((path) => {
+      const before = readFileSync(path, 'utf8');
+      const after = path.endsWith('package.json')
+        ? editManifest(
+            before,
+            direct.filter((d) => d.packageJsonPath === path),
+          )
+        : editCatalog(
+            before,
+            catalogs.filter((d) => d.workspaceManifestPath === path),
+          );
+      return { path, before, after };
     });
-
-    console.log(
-      ansi.green(
-        `\n✅ Successfully updated ${dependencies.length} ${dependencyWord}!`,
-      ),
-    );
-  } catch (error) {
-    console.error(ansi.red(`Failed to update dependencies: ${error}`));
-    throw error;
+    const written: typeof edits = [];
+    try {
+      for (const edit of edits) {
+        writeFileSync(edit.path, edit.after);
+        written.push(edit);
+      }
+      await runInstallCommand({
+        command: packageManager.name,
+        cwd,
+        installArgs: packageManager.installArgs,
+      });
+    } catch (error) {
+      for (const { path, before, after } of written.reverse()) {
+        try {
+          if (readFileSync(path, 'utf8') === after) writeFileSync(path, before);
+          else
+            console.error(
+              'Skipped rollback of independently modified file: ' + path,
+            );
+        } catch {
+          console.error('Could not restore ' + path);
+        }
+      }
+      throw error;
+    }
   }
+  await apply(0);
+  console.log(
+    ansi.green(
+      `Successfully updated ${dependencies.length} ${dependencyWord}!`,
+    ),
+  );
 }
 
 function logDependencyChanges(dependencies: UpdateableDependency[]): void {
@@ -263,10 +318,8 @@ function collectDirectUpdates(
       projectDisplayName: dep.source.projectDisplayName,
       projectRelativePath: dep.source.projectRelativePath,
       section: dep.source.section,
-      targetVersion: preserveWildcardPrefix(
-        dep.source.rawVersion,
-        dep.latestVersion,
-      ),
+      expected: dep.source.rawVersion,
+      targetVersion: simpleUpdate(dep.source.rawVersion, dep.latestVersion)!,
     });
   }
 
@@ -296,10 +349,11 @@ function collectCatalogUpdates(
     updatesByKey.set(key, {
       catalogName,
       packageName: dep.packageName,
-      targetVersion: preserveWildcardPrefix(
+      expected: dep.source.resolvedVersion,
+      targetVersion: simpleUpdate(
         dep.source.resolvedVersion,
         dep.latestVersion,
-      ),
+      )!,
       workspaceManifestPath: dep.source.workspaceManifestPath,
     });
   }
@@ -307,94 +361,41 @@ function collectCatalogUpdates(
   return [...updatesByKey.values()];
 }
 
-async function updatePackageJsonFiles(
-  updates: DirectDependencyUpdate[],
-): Promise<void> {
-  const updatesByFile = updates.reduce(
-    (accumulator, update) => {
-      if (!accumulator[update.packageJsonPath]) {
-        accumulator[update.packageJsonPath] = [];
-      }
-      accumulator[update.packageJsonPath].push(update);
-      return accumulator;
-    },
-    {} as Record<string, DirectDependencyUpdate[]>,
-  );
-
-  for (const [packageJsonPath, fileUpdates] of Object.entries(updatesByFile)) {
-    // Lock around the whole read-modify-write so a concurrent patch-pulse run
-    // against the same manifest cannot silently discard our changes.
-    await withFileLock(packageJsonPath, () => {
-      let packageJson: Record<string, unknown>;
-      try {
-        packageJson = JSON.parse(
-          readFileSync(packageJsonPath, 'utf-8'),
-        ) as Record<string, unknown>;
-      } catch (error) {
-        throw new Error(
-          `Failed to parse ${packageJsonPath}: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-
-      for (const update of fileUpdates) {
-        const section = packageJson[update.section];
-        if (section && typeof section === 'object' && section !== null) {
-          (section as Record<string, string>)[update.packageName] =
-            update.targetVersion;
-        }
-      }
-
-      writeFileSync(
-        packageJsonPath,
-        `${JSON.stringify(packageJson, null, 2)}\n`,
-      );
-    });
-  }
+function editManifest(text: string, updates: DirectDependencyUpdate[]) {
+  const root = parseTree(text);
+  if (!root) throw new Error('Invalid package.json');
+  const edits = updates.map((update) => {
+    const node = findNodeAtLocation(root, [update.section, update.packageName]);
+    if (!node || node.value !== update.expected)
+      throw new Error('Dependency changed during scan: ' + update.packageName);
+    return {
+      offset: node.offset,
+      length: node.length,
+      value: JSON.stringify(update.targetVersion),
+    };
+  });
+  for (const { offset, length, value } of edits.sort(
+    (a, b) => b.offset - a.offset,
+  ))
+    text = text.slice(0, offset) + value + text.slice(offset + length);
+  return text;
 }
 
-async function updateCatalogFiles(
-  updates: CatalogDependencyUpdate[],
-): Promise<void> {
-  const updatesByFile = updates.reduce(
-    (accumulator, update) => {
-      if (!accumulator[update.workspaceManifestPath]) {
-        accumulator[update.workspaceManifestPath] = [];
-      }
-      accumulator[update.workspaceManifestPath].push(update);
-      return accumulator;
-    },
-    {} as Record<string, CatalogDependencyUpdate[]>,
-  );
-
-  for (const [workspaceManifestPath, fileUpdates] of Object.entries(
-    updatesByFile,
-  )) {
-    await withFileLock(workspaceManifestPath, () => {
-      const contents = readFileSync(workspaceManifestPath, 'utf-8');
-      const lines = contents.split('\n');
-
-      for (const update of fileUpdates) {
-        const lineIndex = findCatalogEntryLineIndex({
-          catalogName: update.catalogName,
-          lines,
-          packageName: update.packageName,
-        });
-
-        if (lineIndex === -1) {
-          throw new Error(
-            `Catalog entry not found for ${update.packageName} in ${workspaceManifestPath}`,
-          );
-        }
-
-        lines[lineIndex] = replaceYamlValue(
-          lines[lineIndex],
-          update.targetVersion,
-        );
-      }
-
-      writeFileSync(workspaceManifestPath, lines.join('\n'));
-    });
+function editCatalog(text: string, updates: CatalogDependencyUpdate[]) {
+  const lines = text.split('\n');
+  for (const update of updates) {
+    const index = findCatalogEntryLineIndex({ ...update, lines });
+    const match = lines[index]?.match(
+      /^([^:]+:[ \t]*)(["']?)([^"'\s]+)\2([ \t]*(?:#.*)?\r?)$/,
+    );
+    if (!match || match[3] !== update.expected)
+      throw new Error(
+        'Catalog entry changed during scan: ' + update.packageName,
+      );
+    lines[index] =
+      match[1] + match[2] + update.targetVersion + match[2] + match[4];
   }
+  return lines.join('\n');
 }
 
 function findCatalogEntryLineIndex({
@@ -457,24 +458,6 @@ function findCatalogEntryLineIndex({
   }
 
   return -1;
-}
-
-function replaceYamlValue(line: string, value: string): string {
-  const separatorIndex = line.indexOf(':');
-  if (separatorIndex === -1) {
-    return line;
-  }
-
-  const prefix = line.slice(0, separatorIndex + 1);
-  const currentValue = line.slice(separatorIndex + 1).trim();
-  const quote =
-    (currentValue.startsWith('"') && currentValue.endsWith('"')) ||
-    (currentValue.startsWith("'") && currentValue.endsWith("'"))
-      ? currentValue[0]
-      : '';
-
-  const formattedValue = quote ? `${quote}${value}${quote}` : value;
-  return `${prefix} ${formattedValue}`;
 }
 
 function parseYamlKeyValue(

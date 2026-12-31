@@ -1,37 +1,25 @@
 ---
 title: VS Code Extension Overview
-description: The Patch Pulse VS Code extension.
+description: Check dependency versions and apply updates from the editor.
 ---
 
-import { Aside } from '@astrojs/starlight/components';
-
-The Patch Pulse VS Code extension shows inline version information for packages in your `package.json` files, so you can see which dependencies are outdated without leaving the editor.
-
-<Aside type="caution">
-  The extension is currently in early development. Features and settings are
-  subject to change.
-</Aside>
-
-## Features
-
-- **Inline decorations** — version status shown directly next to each dependency in `package.json`
-- **Automatic checks** — versions are checked when a `package.json` file is opened
-- **Manual refresh** — trigger a re-check at any time via the command palette
+See dependency updates beside version strings in a visible `package.json`. Hover a dependency for release notes and click **Update to …** to change that version. The edit is undoable. Save and run your package manager when you are ready to update the lockfile.
 
 ## Commands
 
-The following commands are available in the VS Code command palette (`Cmd/Ctrl + Shift + P`):
+- **Patch Pulse: Check Package Versions** checks visible manifests using cached public versions when available.
+- **Patch Pulse: Refresh Package Versions** clears the cache and checks again.
 
-| Command                                 | Description                                  |
-| --------------------------------------- | -------------------------------------------- |
-| `Patch Pulse: Check Package Versions`   | Run a version check on the current workspace |
-| `Patch Pulse: Refresh Package Versions` | Refresh previously checked version data      |
+## Settings
 
-## Activation
+| Setting                     | Default | Effect                                                       |
+| --------------------------- | ------- | ------------------------------------------------------------ |
+| `patchPulse.enabled`        | `true`  | Toggle checks, hovers and decorations                        |
+| `patchPulse.checkOnOpen`    | `true`  | Check when a manifest becomes visible                        |
+| `patchPulse.updateInterval` | `3600`  | Seconds between checks. Set to 0 to disable periodic refresh |
 
-The extension activates automatically when:
+## Privacy and limitations
 
-- A JSON file is opened, or
-- A `package.json` file is detected anywhere in the workspace
+Requires a trusted workspace and VS Code 1.96.2 or later. Checks send package names to the configured npm registry. The extension reads the workspace and user `.npmrc`. Hovering a public package can request repository metadata from npm and release notes from GitHub. Custom registries skip those public lookups.
 
-See [Settings](../settings) for configuration options.
+Only simple full versions with supported range prefixes offer automatic edits. Review complex ranges, aliases, workspace dependencies and catalogs manually. The editor checks the latest registry tag. Use the CLI for minimum-release-age policies.

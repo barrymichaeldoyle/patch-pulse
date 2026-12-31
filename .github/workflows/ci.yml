@@ -45,8 +45,14 @@ jobs:
       - name: Test (notifier)
         run: pnpm test:notifier
 
+      - name: Test (VS Code extension)
+        run: pnpm test:vscode-extension
+
       - name: Build (CLI)
         run: pnpm build:cli
+
+      - name: Smoke test the bundled CLI
+        run: node packages/cli/lib/index.js --version
 
       - name: Build (VS Code extension)
         run: pnpm build:vscode-extension

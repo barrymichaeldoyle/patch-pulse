@@ -3,6 +3,9 @@
   "version": "4.2.2",
   "description": "Check for outdated npm dependencies",
   "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
   "bin": {
     "patch-pulse": "lib/index.js"
   },
@@ -47,6 +50,7 @@
     "test:ui": "vitest --ui"
   },
   "devDependencies": {
-    "@patch-pulse/shared": "workspace:*"
+    "@patch-pulse/shared": "workspace:*",
+    "jsonc-parser": "3.3.1"
   }
 }

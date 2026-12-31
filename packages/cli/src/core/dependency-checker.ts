@@ -17,6 +17,8 @@ export async function checkDependencyVersions(
   config?: PatchPulseConfig,
   options: {
     onProgress?: (args: { completedCount: number; totalCount: number }) => void;
+    registryFor?: import('@patch-pulse/shared').CheckNpmDependencyStatusesOptions['registryFor'];
+    limit?: 'patch' | 'minor';
     releaseAge?: ReleaseAgePolicy;
     silent?: boolean;
   } = {},
@@ -73,6 +75,8 @@ export async function checkDependencyVersions(
       Object.keys(dependenciesToCheck).length === 0
         ? []
         : ((await checkNpmDependencyStatuses(dependenciesToCheck, {
+            registryFor: options.registryFor,
+            limit: options.limit,
             cache: packageCache,
             category,
             concurrency: 10,
@@ -148,6 +152,9 @@ export function formatDependencyResult(dep: DependencyInfo): string {
   if (dep.isSkipped) {
     status = ansi.gray('SKIPPED');
     versionInfo = dep.currentVersion;
+  } else if (dependencyStatus.status === 'unsupported') {
+    status = ansi.magenta('UNKNOWN');
+    versionInfo = dep.currentVersion + ' (unsupported version specifier)';
   } else if (dependencyStatus.status === 'lookup-failed') {
     status = ansi.magenta('UNKNOWN');
     versionInfo = `${dep.currentVersion} (lookup failed)`;

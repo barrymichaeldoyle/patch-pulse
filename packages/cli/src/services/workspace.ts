@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync } from 'fs';
-import { join, relative } from 'path';
+import { existsSync, readdirSync, readFileSync } from 'fs';
+import { dirname, join, relative, matchesGlob, resolve } from 'path';
 import {
   PACKAGE_JSON_DEPENDENCY_FIELDS,
   getDependencySections,
@@ -43,13 +43,50 @@ interface ResolvedDependencySpec {
   source: DependencySource;
 }
 
+export function workspaceRoot(cwd: string) {
+  const start = resolve(cwd);
+  for (let dir = start; ; dir = dirname(dir)) {
+    const yaml = join(dir, 'pnpm-workspace.yaml');
+    const json = join(dir, 'package.json');
+    let patterns: string[] = [];
+    if (existsSync(yaml)) {
+      const block = readFileSync(yaml, 'utf8').match(
+        /^packages:\s*\n((?:[ \t]+-.*(?:\n|$))+)/m,
+      )?.[1];
+      patterns =
+        block
+          ?.trim()
+          .split('\n')
+          .map((line) => stripYamlQuotes(line.trim().slice(1).trim())) ?? [];
+      if (!patterns.length || dir === start) return dir;
+    } else if (existsSync(json)) {
+      const { workspaces } = JSON.parse(readFileSync(json, 'utf8'));
+      patterns = Array.isArray(workspaces)
+        ? workspaces
+        : (workspaces?.packages ?? []);
+    }
+    if (patterns.length) {
+      const rel = relative(dir, start);
+      if (
+        patterns.some((p) => !p.startsWith('!') && matchesGlob(rel, p)) &&
+        !patterns.some((p) => p.startsWith('!') && matchesGlob(rel, p.slice(1)))
+      )
+        return dir;
+      break;
+    }
+    if (dir === dirname(dir) || existsSync(join(dir, '.git'))) break;
+  }
+  return start;
+}
+
 export async function scanWorkspace(
   rootCwd: string,
   config?: PatchPulseConfig,
 ): Promise<WorkspaceScanResult> {
-  const packageJsonPaths = findPackageJsonPaths(rootCwd, config);
-  const catalogs = readPnpmCatalogs(rootCwd);
-  const workspaceManifestPath = join(rootCwd, 'pnpm-workspace.yaml');
+  const root = workspaceRoot(rootCwd);
+  const packageJsonPaths = findPackageJsonPaths(rootCwd, root, config);
+  const catalogs = readPnpmCatalogs(root);
+  const workspaceManifestPath = join(root, 'pnpm-workspace.yaml');
   const projects: WorkspaceProject[] = [];
   let hasCatalogDependencies = false;
 
@@ -98,6 +135,7 @@ export async function scanWorkspace(
 
 function findPackageJsonPaths(
   rootCwd: string,
+  workspace: string,
   config?: PatchPulseConfig,
 ): string[] {
   const packageJsonPaths: string[] = [];
@@ -105,6 +143,11 @@ function findPackageJsonPaths(
 
   function visitDirectory(directory: string): void {
     const relativeDirectory = relative(rootCwd, directory) || '.';
+    if (
+      workspace !== rootCwd &&
+      shouldIgnorePath({ path: relative(workspace, directory), config })
+    )
+      return;
 
     if (relativeDirectory !== '.') {
       if (shouldIgnorePath({ path: relativeDirectory, config })) {
@@ -135,7 +178,13 @@ function findPackageJsonPaths(
         const packageJsonPath = join(directory, entry.name);
         const relativePackageJsonPath = relative(rootCwd, packageJsonPath);
 
-        if (shouldIgnorePath({ path: relativePackageJsonPath, config })) {
+        if (
+          shouldIgnorePath({ path: relativePackageJsonPath, config }) ||
+          shouldIgnorePath({
+            path: relative(workspace, packageJsonPath),
+            config,
+          })
+        ) {
           continue;
         }
 
@@ -402,7 +451,12 @@ function parseYamlKeyValue(
   }
 
   const key = stripYamlQuotes(line.slice(0, separatorIndex).trim());
-  const value = stripYamlQuotes(line.slice(separatorIndex + 1).trim());
+  const value = stripYamlQuotes(
+    line
+      .slice(separatorIndex + 1)
+      .replace(/\s+#.*$/, '')
+      .trim(),
+  );
 
   if (key.length === 0 || value.length === 0) {
     return null;

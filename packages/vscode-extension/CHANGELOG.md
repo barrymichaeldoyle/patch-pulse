@@ -1,9 +1,7 @@
-# Change Log
+# Changelog
 
-All notable changes to the "patch-pulse" extension will be documented in this file.
+## 0.0.1
 
-Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
-
-## [Unreleased]
-
-- Initial release
+- Show dependency status when a manifest first becomes visible.
+- Check and refresh versions from the command palette.
+- Preview public GitHub release notes and apply undoable version edits from a hover.

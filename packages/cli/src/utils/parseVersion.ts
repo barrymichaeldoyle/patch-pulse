@@ -1,3 +1,1 @@
-import { parseVersion, preserveWildcardPrefix } from '@patch-pulse/shared';
-
-export { parseVersion, preserveWildcardPrefix };
+export { parseVersion } from '@patch-pulse/shared';
