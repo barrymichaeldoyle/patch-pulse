@@ -533,6 +533,34 @@ describe('durable notification delivery', () => {
     expect(await rows()).toEqual([]);
   });
 
+  it('queues every page once and excludes later subscribers', async () => {
+    const { t, release, subs, rows } = await fixture();
+    const [{ subscriberId, packageId }] = await subs();
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 105; i++)
+        await ctx.db.insert('subscriptions', {
+          subscriberId,
+          packageId,
+          userId: 'U' + i,
+          subscriptionDate: Date.now(),
+          lastNotifiedVersion: '1.0.0',
+        });
+    });
+    vi.setSystemTime(Date.now() + 1000);
+    await t.mutation(internal.polling.recordRelease, release);
+    vi.setSystemTime(Date.now() + 1000);
+    await t.mutation(internal.subscriptions.create, {
+      subscriberId,
+      packageId,
+      userId: 'UZZ',
+      lastNotifiedVersion: '1.0.0',
+    });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const pending = await rows();
+    expect(pending).toHaveLength(106);
+    expect(new Set(pending.map((row) => row.subscriptionId)).size).toBe(106);
+  });
+
   it('drops queued notifications when a subscription is removed', async () => {
     const { t, release, subs, rows } = await fixture();
     await t.mutation(internal.polling.recordRelease, release);
