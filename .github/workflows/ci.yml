@@ -63,7 +63,7 @@ jobs:
     runs-on: ubuntu-latest
     concurrency:
       group: deploy-notifier
-      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@v7
 
@@ -77,7 +77,20 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # Check inside the serialized job because CI can finish out of order.
+      - &check-main
+        name: Verify this commit is still the tip of main
+        id: head
+        run: |
+          ref=$(git ls-remote --exit-code origin refs/heads/main)
+          if [[ "${ref%%[[:space:]]*}" == "$GITHUB_SHA" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Skipping superseded commit $GITHUB_SHA"
+          fi
+
       - name: Deploy
+        if: steps.head.outputs.current == 'true'
         run: pnpm deploy:notifier
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
@@ -86,7 +99,9 @@ jobs:
     name: Release
     needs: ci
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    concurrency: release-${{ github.ref }}
+    concurrency:
+      group: release-${{ github.ref }}
+      queue: max
     permissions:
       contents: write
       pull-requests: write
@@ -108,7 +123,10 @@ jobs:
       - name: Build
         run: pnpm build:cli
 
+      - *check-main
+
       - name: Create release PR or publish
+        if: steps.head.outputs.current == 'true'
         uses: changesets/action@v2
         with:
           version-script: pnpm changeset:version
