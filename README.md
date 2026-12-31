@@ -15,7 +15,7 @@ Live docs: https://barrymichaeldoyle.github.io/patch-pulse/
 | ------------------------------------------------ | ------------------------------- | -------------------------------------------------------- |
 | [Slack bot](#slack-bot)                          | Live                            | Get notified in Slack when your packages release updates |
 | [CLI](./packages/cli)                            | v3.x on npm · v4 in development | Check for outdated dependencies from the terminal        |
-| [VS Code extension](./packages/vscode-extension) | Early development               | In-editor dependency info (not yet released)             |
+| [VS Code extension](./packages/vscode-extension) | VSIX available locally          | Inline updates, release notes and one-click edits        |
 
 ---
 

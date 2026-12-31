@@ -169,3 +169,16 @@ CLI flags take precedence over file settings for most options. The `skip` array 
 # Overrides packageManager and interactive, but merges with file's skip list
 npx patch-pulse --skip "react,react-dom" --package-manager npm --no-interactive
 ```
+
+## Workspaces and registries
+
+When you run the CLI inside a workspace package, it scans that subtree and uses the workspace root for installation and pnpm catalogs. A shared catalog edit can affect other consumers. CLI flags override local and root Patch Pulse settings. The root manifest’s `packageManager` field takes precedence over lockfiles.
+
+Put registry credentials in your user `.npmrc`. For example, configure a scoped registry using an environment variable.
+
+```ini
+@team:registry=https://packages.example.com/npm/
+//packages.example.com/npm/:_authToken=${NPM_TOKEN}
+```
+
+The CLI reads the user and workspace `.npmrc`, including scoped registries, bearer tokens and path-scoped `_auth` values. It sends credentials only over HTTPS to matching hosts and paths and rejects authenticated redirects. For a project-level environment token on a custom registry, first configure that registry in your user file. Keep secrets out of version control.

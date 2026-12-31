@@ -19,7 +19,7 @@ Issues marked [`accepting PRs`](https://github.com/barrymichaeldoyle/patch-pulse
 
 ## Setup
 
-**Prerequisites:** Node.js, pnpm
+**Prerequisites:** Node.js 22.13 or later, pnpm
 
 ```bash
 git clone https://github.com/barrymichaeldoyle/patch-pulse.git
@@ -124,3 +124,7 @@ pnpm changeset:publish
 | Breaking config change        | Remove regex pattern support               | `major`            |
 
 When in doubt, prefer `minor` over `major` — breaking changes should be rare and deliberate.
+
+## Package the VS Code extension
+
+Run `pnpm --filter patch-pulse-vscode-extension vsix` from the repository root. Install the resulting file from `packages/vscode-extension` using **Extensions: Install from VSIX…** in VS Code. The bundle contains its runtime dependencies.

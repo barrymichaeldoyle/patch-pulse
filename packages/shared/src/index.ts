@@ -1,3 +1,4 @@
+import { minVersion, valid, gt, compare } from 'semver';
 export interface NpmDistTags {
   latest?: string;
   [tag: string]: string | undefined;
@@ -36,6 +37,7 @@ export interface DependencyCheckResult {
 }
 
 export type DependencyStatusKind =
+  | 'unsupported'
   | 'lookup-failed'
   | 'not-found'
   | 'latest-tag'
@@ -90,9 +92,15 @@ export interface PrefetchNpmPackageVersionsOptions<
   onResolved?: (args: { latestVersion?: string; packageName: string }) => void;
 }
 
+export interface RegistryOptions {
+  registryUrl?: string;
+  authorization?: string;
+}
 export interface CheckNpmDependencyStatusesOptions<
   TMeta = undefined,
 > extends NpmCheckBaseOptions<TMeta> {
+  registryFor?: (name: string) => RegistryOptions;
+  limit?: 'patch' | 'minor';
   category?: string;
   concurrency?: number;
   onError?: (args: { error: unknown; packageName: string }) => void;
@@ -117,8 +125,7 @@ export interface NpmVersionManifest {
   [key: string]: unknown;
 }
 
-export interface FetchNpmPackageOptions {
-  registryUrl?: string;
+export interface FetchNpmPackageOptions extends RegistryOptions {
   userAgent?: string;
   /**
    * Request the full package document instead of the abbreviated install
@@ -144,6 +151,8 @@ function createRegistryUrl(
   packageName: string,
   registryUrl = DEFAULT_NPM_REGISTRY_URL,
 ): string {
+  if (packageName === '.' || packageName === '..')
+    throw new Error('Invalid package name');
   return `${registryUrl.replace(/\/$/, '')}/${encodeURIComponent(packageName)}`;
 }
 
@@ -200,6 +209,36 @@ export function getDependencyVersion(
   return undefined;
 }
 
+export function resolveAlias(name: string, spec: string) {
+  const match = /^npm:((?:@[\w.-]+\/)?[\w.-]+)(?:@(.+))?$/.exec(spec);
+  return match
+    ? { name: match[1], range: match[2] ?? 'latest' }
+    : { name, range: spec };
+}
+
+function baseline(spec: string) {
+  const { range } = resolveAlias('', spec);
+  if (!range.trim() || range === '*') return null;
+  // For a lone upper bound, compare against the cap itself. Its mathematical
+  // minimum (0.0.0) would offer edits that accidentally lower the cap.
+  const cap = /^<=?\s*(\d+\.\d+\.\d+)$/.exec(range);
+  try {
+    return minVersion(cap?.[1] ?? range);
+  } catch {
+    return null;
+  }
+}
+
+export function simpleUpdate(spec: string, latest: string): string | undefined {
+  if (
+    !/^(?:\^|~|=|>=|<=)?\d+\.\d+\.\d+$/.test(spec) ||
+    !valid(latest) ||
+    !/^\d+\.\d+\.\d+$/.test(latest)
+  )
+    return;
+  return preserveWildcardPrefix(spec, latest);
+}
+
 export function parseVersion(version: string): VersionInfo {
   const cleanVersion = version.replace(/^[\^~>=<]+/, '');
   const match = cleanVersion.match(/^(\d+)\.(\d+)\.(\d+)/);
@@ -237,18 +276,8 @@ export function isVersionOutdated({
   current: string;
   latest: string;
 }): boolean {
-  try {
-    const currentVersion = parseVersion(current);
-    const latestVersion = parseVersion(latest);
-
-    if (latestVersion.major > currentVersion.major) return true;
-    if (latestVersion.major < currentVersion.major) return false;
-    if (latestVersion.minor > currentVersion.minor) return true;
-    if (latestVersion.minor < currentVersion.minor) return false;
-    return latestVersion.patch > currentVersion.patch;
-  } catch {
-    return false;
-  }
+  const base = baseline(current);
+  return Boolean(base && valid(latest) && gt(latest, base));
 }
 
 export function getUpdateType({
@@ -259,7 +288,8 @@ export function getUpdateType({
   latest: string;
 }): UpdateType {
   try {
-    const currentVersion = parseVersion(current);
+    const currentVersion = baseline(current);
+    if (!currentVersion) return 'patch';
     const latestVersion = parseVersion(latest);
 
     if (latestVersion.major > currentVersion.major) return 'major';
@@ -325,7 +355,7 @@ export function getDependencyStatus({
     withheldVersion,
   });
 
-  if (status === 'lookup-failed') {
+  if (status === 'lookup-failed' || status === 'unsupported') {
     return { ...base, status };
   }
 
@@ -338,10 +368,14 @@ export function getDependencyStatus({
     return { ...base, status: 'not-found' };
   }
 
-  if (['latest', '*'].includes(currentVersion)) {
+  if (
+    ['latest', '*'].includes(resolveAlias(packageName, currentVersion).range)
+  ) {
     return { ...base, status: 'latest-tag' };
   }
 
+  if (!baseline(currentVersion) || !valid(latestVersion))
+    return { ...base, latestVersion: undefined, status: 'unsupported' };
   return {
     ...base,
     status: base.isOutdated ? 'update-available' : 'up-to-date',
@@ -507,7 +541,11 @@ async function readRegistry<T>(
     let delay = 250;
     let response: Response | undefined;
     try {
-      response = await fetch(url, { headers, signal: controller.signal });
+      response = await fetch(url, {
+        headers,
+        signal: controller.signal,
+        ...(headers.Authorization ? { redirect: 'error' as const } : {}),
+      });
       const transient = [408, 429, 500, 502, 503, 504].includes(
         response.status,
       );
@@ -557,6 +595,9 @@ export async function fetchNpmPackageManifestConditional(
     {
       Accept: fullMetadata ? FULL_MANIFEST_ACCEPT : ABBREVIATED_MANIFEST_ACCEPT,
       ...(userAgent ? { 'User-Agent': userAgent } : {}),
+      ...(options.authorization
+        ? { Authorization: options.authorization }
+        : {}),
       ...(etag ? { 'If-None-Match': etag } : {}),
     },
     async (response) => {
@@ -743,12 +784,50 @@ export async function checkNpmDependencyStatuses<TMeta = undefined>(
     const batchResults = await Promise.all(
       batch.map(async (packageName) => {
         try {
-          const { latestVersion, withheldVersion } =
-            await fetchNpmLatestVersionResolved(packageName, {
+          const spec = dependencies[packageName];
+          const { name } = resolveAlias(packageName, spec);
+          const registry = options.registryFor?.(name);
+          const base = options.limit ? baseline(spec) : null;
+          let resolved: ResolvedLatestVersion;
+          if (registry?.registryUrl || registry?.authorization || base) {
+            const manifest = await fetchNpmPackageManifest(name, {
+              ...registry,
+              userAgent,
+              fullMetadata: Boolean(releaseAge?.minimumAgeMs),
+            });
+            if (base && options.limit) {
+              const latest = getNpmLatestVersion(manifest);
+              const candidates = Object.keys(manifest.versions ?? {}).filter(
+                (v) =>
+                  isStableVersion(v) &&
+                  valid(v) &&
+                  (!latest || !valid(latest) || compare(v, latest) <= 0) &&
+                  v.startsWith(
+                    options.limit === 'patch'
+                      ? `${base.major}.${base.minor}.`
+                      : `${base.major}.`,
+                  ),
+              );
+              const target = candidates.reduce<string | undefined>(
+                (best, v) => (!best || gt(v, best) ? v : best),
+                undefined,
+              );
+              if (target) {
+                manifest.versions = Object.fromEntries(
+                  candidates.map((v) => [v, {}]),
+                );
+                manifest['dist-tags'] = { latest: target };
+              }
+            }
+            resolved = resolveLatestVersion(name, manifest, { releaseAge });
+          } else {
+            resolved = await fetchNpmLatestVersionResolved(name, {
               cache,
               releaseAge,
               userAgent,
             });
+          }
+          const { latestVersion, withheldVersion } = resolved;
           const result = getDependencyStatus({
             packageName,
             currentVersion: dependencies[packageName],

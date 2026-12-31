@@ -71,6 +71,26 @@ The `packageManager` option allows you to override the package manager detection
 - `yarn`
 - `bun`
 
+### `--update patch|minor|latest` and `--dry-run`
+
+Preview a change before running it in a trusted project with Node.js 22.13 or newer.
+
+```bash
+npx patch-pulse --update patch --dry-run
+npx patch-pulse --update patch
+npx patch-pulse --update minor
+npx patch-pulse --update latest
+```
+
+- `patch` stays within each dependency’s current major and minor.
+- `minor` stays within its current major.
+- `latest` allows major updates. All three modes respect minimum release age.
+- `--dry-run` alone previews `latest`. It writes no files and skips installation.
+
+Updates run without prompting. Use `--project` to narrow the scan. Run `--json` and `--interactive` separately from update and preview commands. Automatic edits preserve simple version prefixes and skip aliases, partial versions and complex ranges. The scan compares ranges from their minimum version and looks up npm aliases by target name.
+
+The CLI runs the package manager once after editing. If installation fails, it restores the manifest and pnpm catalog edits it made, leaving independently modified files alone. Check lockfiles and installed packages separately after an installation failure.
+
 ### Interactive Mode
 
 The `interactive` option opts in to the interactive update prompt after the summary.

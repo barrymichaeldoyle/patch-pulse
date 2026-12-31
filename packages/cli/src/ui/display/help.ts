@@ -32,6 +32,8 @@ ${ansi.cyanBoldUnderline('🔧 Configuration Options:')}
   ${ansi.white('-s, --skip <packages>')}    ${ansi.gray('Skip packages (supports exact names and patterns)')}
   ${ansi.white('--package-manager <pm>')}   ${ansi.gray('Override detected package manager (npm, pnpm, yarn, bun)')}
   ${ansi.white('--project <name|path>')}    ${ansi.gray('Limit the scan output to one project in a monorepo')}
+  ${ansi.white('--update <level>')}         ${ansi.gray('Install patch, minor or latest updates without prompting')}
+  ${ansi.white('--dry-run')}                ${ansi.gray('Preview updates without editing files or installing (default level latest)')}
   ${ansi.white('-i, --interactive')}        ${ansi.gray('Show interactive update prompt after summary')}
   ${ansi.white('--no-interactive')}         ${ansi.gray('Skip update prompt after summary (default)')}
   ${ansi.white('--no-peer-deps')}           ${ansi.gray('Exclude peerDependencies from the scan')}

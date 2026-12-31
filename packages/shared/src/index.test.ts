@@ -921,3 +921,31 @@ describe('registry resilience', () => {
     expect(await result).toEqual({ name: 'foo' });
   });
 });
+
+describe('dependency version baselines', () => {
+  it.each([
+    ['4.x', '5.0.0', 'major'],
+    ['^4', '4.1.0', 'minor'],
+    ['1.0.0-rc.2', '1.0.0', 'patch'],
+    ['npm:foo@~1.2', '1.2.1', 'patch'],
+  ])('compares %s with %s', (currentVersion, latestVersion, updateType) => {
+    expect(
+      getDependencyStatus({ packageName: 'x', currentVersion, latestVersion }),
+    ).toMatchObject({ status: 'update-available', updateType });
+  });
+  it('marks unsupported references as unknown', () => {
+    expect(
+      getDependencyStatus({
+        packageName: 'x',
+        currentVersion: 'git+ssh://example/repo',
+        latestVersion: '1.0.0',
+      }).status,
+    ).toBe('unsupported');
+  });
+});
+
+it('never lowers a version cap to an older registry version', () => {
+  expect(isVersionOutdated({ current: '<=3.0.0', latest: '2.0.0' })).toBe(
+    false,
+  );
+});

@@ -11,6 +11,7 @@ async function main() {
     bundle: true,
     format: 'esm',
     platform: 'node',
+    mainFields: ['module', 'main'],
     target: 'node22',
     outfile: path.join(__dirname, '../lib/index.js'),
     // @patch-pulse/shared is a private workspace package — bundle it inline
