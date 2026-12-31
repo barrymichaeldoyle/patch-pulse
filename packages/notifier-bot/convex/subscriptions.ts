@@ -98,6 +98,8 @@ export const create = internalMutation({
     userId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    if (!(await ctx.db.get(args.subscriberId))?.active)
+      throw new Error('Subscriber no longer active');
     await ctx.db.insert('subscriptions', {
       packageId: args.packageId,
       subscriberId: args.subscriberId,

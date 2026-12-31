@@ -270,7 +270,15 @@ async function ensureDiscordSubscriber(
   const existing = await ctx.runQuery(internal.subscribers.getByGuildId, {
     guildId,
   });
-  if (existing) return existing._id;
+  if (existing) {
+    if (existing.missingSince !== undefined)
+      await ctx.runMutation(internal.subscribers.recordMembership, {
+        subscriberId: existing._id,
+        present: true,
+        expectedMissingSince: existing.missingSince,
+      });
+    return existing._id;
+  }
 
   const guildName =
     (await getGuildName(guildId).catch(() => undefined)) ?? 'Discord Server';

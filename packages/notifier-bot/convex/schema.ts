@@ -23,7 +23,11 @@ export default defineSchema({
     type: v.string(), // "slack" | "discord"
     identifier: v.string(), // Slack team_id
     active: v.boolean(),
-  }).index('by_identifier', ['identifier']),
+    installedAt: v.optional(v.number()),
+    missingSince: v.optional(v.number()),
+  })
+    .index('by_identifier', ['identifier'])
+    .index('by_type', ['type']),
 
   discordSubscriberDetails: defineTable({
     subscriberId: v.id('subscribers'),
@@ -50,7 +54,7 @@ export default defineSchema({
     currentReaction: v.optional(v.string()),
     // Deprecated storage for older records; new writes use pendingReleaseCheckPackages.
     packages: v.optional(v.array(pendingPackageValidator)),
-  }),
+  }).index('by_subscriberId', ['subscriberId']),
 
   pendingReleaseCheckPackages: defineTable({
     checkId: v.id('pendingReleaseChecks'),

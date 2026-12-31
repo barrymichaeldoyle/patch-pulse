@@ -173,3 +173,9 @@ Checks:
 - [`convex/schema.ts`](../convex/schema.ts)
 - [`convex/packages.ts`](../convex/packages.ts)
 - [`convex/subscriptions.ts`](../convex/subscriptions.ts)
+
+## Installation cleanup
+
+Subscribe the Slack Events endpoint to `app_uninstalled` and `tokens_revoked`. A bot revocation removes the credential and disables sends. For a confirmed historical uninstall, verify the workspace first and run the internal `subscribers:uninstallSlack` mutation with its `teamId`. An inactive flag alone does not prove uninstall.
+
+The daily Discord job verifies the bot identity before querying guilds. Two missing-access or unknown-guild responses at least 23 hours apart trigger cleanup. Check the configured application ID and bot token if identity verification fails. Channel permission errors do not trigger deletion.
