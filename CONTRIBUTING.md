@@ -84,7 +84,7 @@ Commit the generated `.changeset/*.md` file alongside your code.
 
 ### 2. How the automated release works
 
-When a PR merges to `main`, the `release.yml` workflow runs:
+On pushes to `main`, the Release job in `ci.yml` runs only after lint, formatting, Knip, type checks, tests and builds pass for that commit. Pull requests and manual CI runs skip the Release job.
 
 - **If there are pending changesets** — a "Version Packages" PR is automatically opened (or updated). It bumps package versions and writes the CHANGELOG entries. Do not edit this PR manually.
 - **If the "Version Packages" PR is merged** — the workflow publishes the updated packages to npm automatically.
