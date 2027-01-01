@@ -1,5 +1,11 @@
 # patch-pulse
 
+## 4.3.0
+
+### Minor Changes
+
+- 956d0a7: Add non-interactive patch, minor and latest updates with dry runs. Preserve manifest formatting and restore edits on install failure. Resolve npm aliases, partial versions, prereleases, workspace settings and private registry credentials. The CLI requires Node.js 22.13 or later.
+
 ## 4.2.2
 
 ### Patch Changes
